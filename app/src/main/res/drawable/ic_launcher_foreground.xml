@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Minimalist fresh leaf + breeze wave -->
+    <path
+        android:fillColor="#0D9488"
+        android:fillAlpha="0.92"
+        android:pathData="M34,68 C34,42 54,28 76,28 C76,52 60,72 34,68 Z" />
+    <path
+        android:pathData="M36,66 Q54,50 70,34"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="3"
+        android:strokeLineCap="round" />
+    <path
+        android:pathData="M32,78 Q52,70 76,78"
+        android:strokeColor="#0284C7"
+        android:strokeWidth="3.2"
+        android:strokeLineCap="round" />
+</vector>

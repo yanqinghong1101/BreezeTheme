@@ -1,0 +1,76 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <!-- Strictly offline & ad-free -->
+    <uses-permission android:name="android.permission.INTERNET" tools:node="remove" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" tools:node="remove" />
+
+    <uses-feature
+        android:name="android.software.live_wallpaper"
+        android:required="true" />
+
+    <application
+        android:allowBackup="true"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:label="@string/app_name"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.BreezeTheme">
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:theme="@style/Theme.BreezeTheme">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!-- 120Hz Interactive Fresh Live Wallpaper Service -->
+        <service
+            android:name=".wallpaper.BreezeLiveWallpaperService"
+            android:exported="true"
+            android:label="@string/wallpaper_label"
+            android:permission="android.permission.BIND_WALLPAPER">
+            <intent-filter>
+                <action android:name="android.service.wallpaper.WallpaperService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.service.wallpaper"
+                android:resource="@xml/wallpaper_breeze" />
+        </service>
+
+        <!-- Widget 1: Frosted Glass Clock & Greeting Card (4x2) -->
+        <receiver
+            android:name=".widget.BreezeClockWidgetProvider"
+            android:exported="true"
+            android:label="清风 · 磨砂灵动时钟">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="com.breeze.theme.ACTION_THEME_CHANGED" />
+                <action android:name="com.breeze.theme.ACTION_NEXT_THEME" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_clock_info" />
+        </receiver>
+
+        <!-- Widget 2: One-Tap Theme Switcher Capsule (2x1) -->
+        <receiver
+            android:name=".widget.BreezeSwitcherWidgetProvider"
+            android:exported="true"
+            android:label="清风 · 一键换肤胶囊">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="com.breeze.theme.ACTION_THEME_CHANGED" />
+                <action android:name="com.breeze.theme.ACTION_NEXT_THEME" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_switcher_info" />
+        </receiver>
+
+    </application>
+</manifest>
