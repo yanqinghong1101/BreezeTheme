@@ -1,6 +1,7 @@
 package com.breeze.theme.wallpaper
 
 import android.graphics.*
+import com.breeze.theme.model.AnimalMascot
 import com.breeze.theme.model.BreezeSettings
 import com.breeze.theme.model.ParticleStyle
 import kotlin.math.*
@@ -79,6 +80,19 @@ class BreezeSceneRenderer(initialSettings: BreezeSettings) {
     private var lastTapAt = 0L
     private var lastTrailSpawnAt = 0L
 
+    // Interactive cute mascot physics state
+    private var mascotHappyTimer = 0f
+    private var mascotLookX = 0f
+    private var mascotLookY = 0f
+    private val mascotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val mascotStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
+    private val mascotPath = Path()
+    private val mascotRect = RectF()
+
     private val particles = ArrayList<AmbientParticle>()
     private val ripples = ArrayList<TouchRipple>()
     private val bursts = ArrayList<BurstParticle>()
@@ -116,6 +130,9 @@ class BreezeSceneRenderer(initialSettings: BreezeSettings) {
 
     fun triggerPulseAt(x: Float, y: Float, superPulse: Boolean = false) {
         if (width <= 0 || height <= 0) return
+        if (settings.preset.mascot != AnimalMascot.NONE) {
+            mascotHappyTimer = if (superPulse) 1.45f else 0.95f
+        }
         if (settings.enableTouchRipples && ripples.size < 12) {
             ripples.add(
                 TouchRipple(
@@ -190,25 +207,33 @@ class BreezeSceneRenderer(initialSettings: BreezeSettings) {
     private fun randomParticle(randomY: Boolean): AmbientParticle {
         val style = settings.particleStyle
         val isFalling = style == ParticleStyle.PETALS || style == ParticleStyle.LEAVES || style == ParticleStyle.DATA_STREAM
+        val isHorizontal = style == ParticleStyle.MINI_FISH
         val vy = when (style) {
             ParticleStyle.DATA_STREAM -> 140f + Random.nextFloat() * 220f
             ParticleStyle.NEURAL_NET -> (Random.nextFloat() - 0.5f) * 44f
+            ParticleStyle.MINI_FISH -> (Random.nextFloat() - 0.5f) * 18f
             ParticleStyle.PETALS, ParticleStyle.LEAVES -> 28f + Random.nextFloat() * 55f
             else -> -(22f + Random.nextFloat() * 48f)
         }
         val vx = when (style) {
             ParticleStyle.DATA_STREAM -> 0f
             ParticleStyle.NEURAL_NET -> (Random.nextFloat() - 0.5f) * 44f
+            ParticleStyle.MINI_FISH -> (if (Random.nextBoolean()) 1f else -1f) * (36f + Random.nextFloat() * 56f)
             else -> (Random.nextFloat() - 0.5f) * 28f
         }
+        val x = when {
+            randomY || !isHorizontal -> Random.nextFloat() * width
+            vx > 0f -> -40f
+            else -> width + 40f
+        }
         val y = when {
-            randomY -> Random.nextFloat() * height
+            randomY || isHorizontal -> Random.nextFloat() * height
             style == ParticleStyle.NEURAL_NET -> Random.nextFloat() * height
             isFalling -> -40f
             else -> height + 40f
         }
         return AmbientParticle(
-            x = Random.nextFloat() * width,
+            x = x,
             y = y,
             vx = vx,
             vy = vy,
@@ -216,12 +241,15 @@ class BreezeSceneRenderer(initialSettings: BreezeSettings) {
                 ParticleStyle.NEURAL_NET -> 3.5f + Random.nextFloat() * 4.5f
                 ParticleStyle.DATA_STREAM -> 2.5f + Random.nextFloat() * 3.5f
                 ParticleStyle.HEX_NODES -> 10f + Random.nextFloat() * 18f
+                ParticleStyle.PAW_PRINTS -> 9f + Random.nextFloat() * 13f
+                ParticleStyle.CUTE_HEARTS -> 8f + Random.nextFloat() * 13f
+                ParticleStyle.MINI_FISH -> 10f + Random.nextFloat() * 13f
                 else -> 7f + Random.nextFloat() * 17f
             },
             alpha = 0.35f + Random.nextFloat() * 0.58f,
             phase = Random.nextFloat() * 6.28f,
-            rotation = Random.nextFloat() * 360f,
-            rotSpeed = (Random.nextFloat() - 0.5f) * 65f,
+            rotation = if (isHorizontal) 0f else Random.nextFloat() * 360f,
+            rotSpeed = if (isHorizontal) 0f else (Random.nextFloat() - 0.5f) * 65f,
             depth = 0.45f + Random.nextFloat() * 0.85f
         )
     }
@@ -266,6 +294,11 @@ class BreezeSceneRenderer(initialSettings: BreezeSettings) {
 
         // 4. Ambient Particles (+ Neural Network Laser Links & Fingertip Energy Beams!)
         updateAndDrawParticles(canvas, dt * speed, parallaxX, parallaxY)
+
+        // 4.5. Interactive Live Cute Animal Mascot (eye-tracking, ear wiggle, tap jump & hearts!)
+        if (p.mascot != AnimalMascot.NONE && settings.enableWaveRibbons) {
+            updateAndDrawCuteMascot(canvas, p.mascot, dt, parallaxX, parallaxY)
+        }
 
         // 5. Touch Water Ripples OR Sci-Fi Segmented HUD Lock-On Shockwaves
         updateAndDrawRipples(canvas, dt)
@@ -377,18 +410,24 @@ class BreezeSceneRenderer(initialSettings: BreezeSettings) {
         val accentCol = settings.preset.accentColor
         val secCol = settings.preset.secondaryAccent
         val isFalling = style == ParticleStyle.PETALS || style == ParticleStyle.LEAVES || style == ParticleStyle.DATA_STREAM
+        val isHorizontal = style == ParticleStyle.MINI_FISH
 
         val drawXs = FloatArray(particles.size)
         val drawYs = FloatArray(particles.size)
 
         for (i in particles.indices) {
             val pt = particles[i]
-            val sway = if (style == ParticleStyle.DATA_STREAM || style == ParticleStyle.NEURAL_NET) 0f
+            val sway = if (style == ParticleStyle.DATA_STREAM || style == ParticleStyle.NEURAL_NET || isHorizontal) 0f
             else sin(timeSec * 1.4f + pt.phase) * 26f
+            val fishBob = if (isHorizontal) sin(timeSec * 3.2f + pt.phase) * 24f else 0f
 
             pt.x += (pt.vx + sway) * dt
-            pt.y += pt.vy * dt
-            pt.rotation += pt.rotSpeed * dt
+            pt.y += (pt.vy + fishBob) * dt
+            if (isHorizontal) {
+                pt.rotation = if (pt.vx >= 0f) 0f else 180f
+            } else {
+                pt.rotation += pt.rotSpeed * dt
+            }
 
             // Interactive touch physics: Neural Net attracts gently toward finger, others fluidly part around finger!
             if (touchActive) {
@@ -416,6 +455,14 @@ class BreezeSceneRenderer(initialSettings: BreezeSettings) {
                 if (pt.y < 0f || pt.y > height) pt.vy = -pt.vy
                 pt.x = pt.x.coerceIn(0f, width.toFloat())
                 pt.y = pt.y.coerceIn(0f, height.toFloat())
+            } else if (isHorizontal) {
+                if (pt.vx > 0f && pt.x > width + 60f) {
+                    particles[i] = randomParticle(randomY = false)
+                } else if (pt.vx < 0f && pt.x < -60f) {
+                    particles[i] = randomParticle(randomY = false)
+                }
+                if (pt.y < -40f) pt.y = height + 30f
+                if (pt.y > height + 40f) pt.y = -30f
             } else {
                 if (isFalling && pt.y > height + 60f) {
                     particles[i] = randomParticle(randomY = false)
@@ -531,6 +578,17 @@ class BreezeSceneRenderer(initialSettings: BreezeSettings) {
                 strokePaint.strokeWidth = (1f - t) * 4f + 1f
                 strokePaint.color = Color.argb((alpha * 0.85f).toInt(), 255, 255, 255)
                 canvas.drawCircle(r.x, r.y, innerRad, strokePaint)
+
+                // On Cute Pet themes, orbit 4 tiny pastel hearts along the expanding ripple!
+                if (settings.preset.isCute && alpha > 25) {
+                    val heartR = (10f + (1f - t) * 8f)
+                    for (k in 0 until 4) {
+                        val ang = t * 1.4f + k * (PI.toFloat() / 2f)
+                        val hx = r.x + cos(ang) * rad
+                        val hy = r.y + sin(ang) * rad
+                        drawHeartShape(canvas, hx, hy, heartR, 0f, alpha, secondary)
+                    }
+                }
             }
         }
     }
@@ -681,6 +739,629 @@ class BreezeSceneRenderer(initialSettings: BreezeSettings) {
                 canvas.drawPath(shapePath, strokePaint)
                 canvas.restore()
             }
+
+            ParticleStyle.PAW_PRINTS -> {
+                canvas.save()
+                canvas.translate(x, y)
+                canvas.rotate(rotation * 0.45f)
+                particlePaint.style = Paint.Style.FILL
+                particlePaint.color = Color.argb((alpha * 0.85f).toInt(), Color.red(baseColor), Color.green(baseColor), Color.blue(baseColor))
+                // Main plump paw pad
+                mascotRect.set(-radius * 0.65f, -radius * 0.12f, radius * 0.65f, radius * 0.88f)
+                canvas.drawOval(mascotRect, particlePaint)
+                // Four adorable toe beans
+                val toes = arrayOf(
+                    floatArrayOf(-radius * 0.66f, -radius * 0.36f, radius * 0.26f),
+                    floatArrayOf(-radius * 0.24f, -radius * 0.64f, radius * 0.28f),
+                    floatArrayOf(radius * 0.24f, -radius * 0.64f, radius * 0.28f),
+                    floatArrayOf(radius * 0.66f, -radius * 0.36f, radius * 0.26f)
+                )
+                for (toe in toes) {
+                    canvas.drawCircle(toe[0], toe[1], toe[2], particlePaint)
+                }
+                canvas.restore()
+            }
+
+            ParticleStyle.CUTE_HEARTS -> {
+                drawHeartShape(canvas, x, y, radius, rotation * 0.3f, alpha, baseColor)
+            }
+
+            ParticleStyle.MINI_FISH -> {
+                canvas.save()
+                canvas.translate(x, y)
+                if (rotation > 90f) {
+                    canvas.scale(-1f, 1f)
+                }
+                val wag = sin(timeSec * 8f + x * 0.03f) * radius * 0.18f
+                particlePaint.style = Paint.Style.FILL
+                particlePaint.color = Color.argb((alpha * 0.86f).toInt(), Color.red(baseColor), Color.green(baseColor), Color.blue(baseColor))
+                // Plump fish body
+                mascotRect.set(-radius * 0.85f, -radius * 0.56f, radius * 0.95f, radius * 0.56f)
+                canvas.drawOval(mascotRect, particlePaint)
+                // Swishing tail triangle
+                shapePath.reset()
+                shapePath.moveTo(-radius * 0.68f, 0f)
+                shapePath.lineTo(-radius * 1.48f, -radius * 0.52f + wag)
+                shapePath.lineTo(-radius * 1.48f, radius * 0.52f + wag)
+                shapePath.close()
+                canvas.drawPath(shapePath, particlePaint)
+                // Sparkling white eye dot
+                particlePaint.color = Color.argb(alpha, 255, 255, 255)
+                canvas.drawCircle(radius * 0.45f, -radius * 0.12f, radius * 0.16f, particlePaint)
+                canvas.restore()
+            }
         }
+    }
+
+    private fun drawHeartShape(
+        canvas: Canvas,
+        x: Float,
+        y: Float,
+        radius: Float,
+        rotationDeg: Float,
+        alpha: Int,
+        color: Int
+    ) {
+        canvas.save()
+        canvas.translate(x, y)
+        canvas.rotate(rotationDeg)
+        val r = radius * 1.05f
+        shapePath.reset()
+        shapePath.moveTo(0f, r * 0.85f)
+        shapePath.cubicTo(-r * 1.35f, r * 0.1f, -r * 1.15f, -r * 0.95f, 0f, -r * 0.32f)
+        shapePath.cubicTo(r * 1.15f, -r * 0.95f, r * 1.35f, r * 0.1f, 0f, r * 0.85f)
+        shapePath.close()
+        particlePaint.style = Paint.Style.FILL
+        particlePaint.color = Color.argb(alpha, Color.red(color), Color.green(color), Color.blue(color))
+        canvas.drawPath(shapePath, particlePaint)
+        // Soft glossy dot
+        particlePaint.color = Color.argb((alpha * 0.65f).toInt(), 255, 255, 255)
+        canvas.drawCircle(-r * 0.34f, -r * 0.22f, r * 0.17f, particlePaint)
+        canvas.restore()
+    }
+
+    // ==================== Interactive Cute Animal Mascot Engine ====================
+
+    private fun updateAndDrawCuteMascot(
+        canvas: Canvas,
+        mascot: AnimalMascot,
+        dt: Float,
+        px: Float,
+        py: Float
+    ) {
+        if (mascotHappyTimer > 0f) {
+            mascotHappyTimer = (mascotHappyTimer - dt).coerceAtLeast(0f)
+        }
+
+        val minDim = min(width, height).toFloat()
+        val unit = minDim * 0.18f
+        val baseX = width * 0.5f + px * 0.72f
+        val baseY = height * 0.43f + py * 0.55f
+
+        val targetLX = if (touchActive) ((touchX - baseX) / (width * 0.45f)).coerceIn(-1f, 1f) else sin(timeSec * 0.7f) * 0.25f
+        val targetLY = if (touchActive) ((touchY - baseY) / (height * 0.45f)).coerceIn(-1f, 1f) else cos(timeSec * 0.55f) * 0.18f
+        val lookLerp = (dt * 8f).coerceAtMost(1f)
+        mascotLookX += (targetLX - mascotLookX) * lookLerp
+        mascotLookY += (targetLY - mascotLookY) * lookLerp
+
+        val breath = sin(timeSec * 2.2f)
+        val happyWave = if (mascotHappyTimer > 0f) sin(mascotHappyTimer * 14f).absoluteValue * (mascotHappyTimer.coerceAtMost(1f)) else 0f
+        val jumpOffset = -happyWave * unit * 0.34f
+        val floatY = breath * unit * 0.09f + jumpOffset
+        val floatX = if (mascot == AnimalMascot.WHALE) sin(timeSec * 0.85f) * unit * 0.38f else mascotLookX * unit * 0.12f
+
+        val cx = baseX + floatX
+        val cy = baseY + floatY
+        val sx = 1f + breath * 0.025f - happyWave * 0.05f
+        val sy = 1f - breath * 0.025f + happyWave * 0.08f
+        val tiltDeg = mascotLookX * 6.5f + sin(timeSec * 1.4f) * 2.2f
+
+        val isHappy = mascotHappyTimer > 0.12f
+        val blinkPhase = timeSec % 3.6f
+        val isBlinking = !isHappy && (blinkPhase > 3.44f)
+
+        canvas.save()
+        canvas.translate(cx, cy)
+
+        // Soft glowing cloud halo behind mascot so it pops cleanly on both light & dark walls
+        mascotPaint.color = if (settings.preset.isDark) Color.argb(42, 125, 211, 252) else Color.argb(125, 255, 255, 255)
+        canvas.drawCircle(0f, unit * 0.08f, unit * 1.24f, mascotPaint)
+
+        // Floating celebratory hearts above mascot when tapped!
+        if (mascotHappyTimer > 0.05f) {
+            val p = 1f - (mascotHappyTimer / 1.45f).coerceIn(0f, 1f)
+            val ha = ((1f - p * 0.85f) * 235f).toInt().coerceIn(0, 240)
+            val heartCol = settings.preset.secondaryAccent
+            drawHeartShape(canvas, -unit * 0.72f, -unit * (0.92f + p * 0.45f), unit * 0.17f, -15f, ha, heartCol)
+            drawHeartShape(canvas, unit * 0.75f, -unit * (0.82f + p * 0.55f), unit * 0.15f, 16f, ha, settings.preset.accentColor)
+            drawHeartShape(canvas, 0f, -unit * (1.22f + p * 0.38f), unit * 0.19f, 0f, ha, heartCol)
+        }
+
+        canvas.rotate(tiltDeg)
+        canvas.scale(sx, sy)
+
+        when (mascot) {
+            AnimalMascot.CAT -> drawCuteCat(canvas, unit, isBlinking, isHappy)
+            AnimalMascot.SHIBA -> drawCuteShiba(canvas, unit, isBlinking, isHappy)
+            AnimalMascot.BUNNY -> drawCuteBunny(canvas, unit, isBlinking, isHappy)
+            AnimalMascot.PANDA -> drawCutePanda(canvas, unit, isBlinking, isHappy)
+            AnimalMascot.WHALE -> drawCuteWhale(canvas, unit, isBlinking, isHappy)
+            AnimalMascot.NONE -> Unit
+        }
+
+        canvas.restore()
+    }
+
+    private fun drawMascotEyes(
+        canvas: Canvas,
+        eyeSpacing: Float,
+        eyeY: Float,
+        eyeRadius: Float,
+        isBlinking: Boolean,
+        isHappy: Boolean,
+        eyeColor: Int = Color.parseColor("#2B1F24")
+    ) {
+        val lx = mascotLookX * eyeRadius * 0.32f
+        val ly = mascotLookY * eyeRadius * 0.28f
+        if (isHappy) {
+            // Joyful smiling curved eyes ^ ^
+            mascotStroke.color = eyeColor
+            mascotStroke.strokeWidth = eyeRadius * 0.52f
+            for (dir in intArrayOf(-1, 1)) {
+                val ex = dir * eyeSpacing
+                mascotRect.set(ex - eyeRadius * 1.15f, eyeY - eyeRadius * 0.75f, ex + eyeRadius * 1.15f, eyeY + eyeRadius * 1.05f)
+                canvas.drawArc(mascotRect, 200f, 140f, false, mascotStroke)
+            }
+        } else if (isBlinking) {
+            mascotStroke.color = eyeColor
+            mascotStroke.strokeWidth = eyeRadius * 0.45f
+            for (dir in intArrayOf(-1, 1)) {
+                val ex = dir * eyeSpacing
+                canvas.drawLine(ex - eyeRadius, eyeY, ex + eyeRadius, eyeY, mascotStroke)
+            }
+        } else {
+            for (dir in intArrayOf(-1, 1)) {
+                val ex = dir * eyeSpacing + lx
+                val ey = eyeY + ly
+                mascotPaint.color = eyeColor
+                canvas.drawCircle(ex, ey, eyeRadius, mascotPaint)
+                // Glossy anime catchlights
+                mascotPaint.color = Color.WHITE
+                canvas.drawCircle(ex - eyeRadius * 0.30f, ey - eyeRadius * 0.32f, eyeRadius * 0.36f, mascotPaint)
+                canvas.drawCircle(ex + eyeRadius * 0.28f, ey + eyeRadius * 0.28f, eyeRadius * 0.16f, mascotPaint)
+            }
+        }
+    }
+
+    private fun drawCuteCat(canvas: Canvas, u: Float, isBlinking: Boolean, isHappy: Boolean) {
+        val cream = Color.parseColor("#FFF9F2")
+        val earCream = Color.parseColor("#FDE8D7")
+        val pinkInner = Color.parseColor("#F9A8D4")
+        val outline = Color.parseColor("#5C3D3E")
+        val blush = Color.argb(if (isHappy) 185 else 135, 251, 113, 133)
+
+        // Wiggling tail behind body
+        val tailWag = sin(timeSec * (if (isHappy) 9f else 3.2f)) * u * 0.24f
+        mascotStroke.color = Color.parseColor("#F6D5B8")
+        mascotStroke.strokeWidth = u * 0.22f
+        mascotPath.reset()
+        mascotPath.moveTo(u * 0.48f, u * 0.56f)
+        mascotPath.cubicTo(u * 1.12f, u * 0.52f, u * 1.15f + tailWag, -u * 0.05f, u * 0.86f + tailWag, -u * 0.18f)
+        canvas.drawPath(mascotPath, mascotStroke)
+
+        // Plump little body + paws
+        mascotPaint.color = cream
+        mascotRect.set(-u * 0.62f, u * 0.22f, u * 0.62f, u * 0.92f)
+        canvas.drawOval(mascotRect, mascotPaint)
+        mascotStroke.color = outline
+        mascotStroke.strokeWidth = u * 0.045f
+        canvas.drawOval(mascotRect, mascotStroke)
+
+        // Pointed cat ears with subtle twitch
+        val earTwitch = sin(timeSec * 3.8f) * 3.5f
+        for (dir in intArrayOf(-1, 1)) {
+            canvas.save()
+            canvas.rotate(dir * (10f + if (dir == 1) earTwitch else 0f))
+            mascotPath.reset()
+            mascotPath.moveTo(dir * u * 0.18f, -u * 0.52f)
+            mascotPath.lineTo(dir * u * 0.72f, -u * 1.06f)
+            mascotPath.lineTo(dir * u * 0.78f, -u * 0.18f)
+            mascotPath.close()
+            mascotPaint.color = earCream
+            canvas.drawPath(mascotPath, mascotPaint)
+            canvas.drawPath(mascotPath, mascotStroke)
+
+            mascotPath.reset()
+            mascotPath.moveTo(dir * u * 0.30f, -u * 0.46f)
+            mascotPath.lineTo(dir * u * 0.64f, -u * 0.86f)
+            mascotPath.lineTo(dir * u * 0.66f, -u * 0.26f)
+            mascotPath.close()
+            mascotPaint.color = pinkInner
+            canvas.drawPath(mascotPath, mascotPaint)
+            canvas.restore()
+        }
+
+        // Round plush head
+        mascotPaint.color = cream
+        mascotRect.set(-u * 0.86f, -u * 0.66f, u * 0.86f, u * 0.62f)
+        canvas.drawOval(mascotRect, mascotPaint)
+        canvas.drawOval(mascotRect, mascotStroke)
+
+        // Forehead gentle tabby stripes
+        mascotStroke.color = Color.parseColor("#E6B89C")
+        mascotStroke.strokeWidth = u * 0.055f
+        canvas.drawLine(0f, -u * 0.62f, 0f, -u * 0.40f, mascotStroke)
+        canvas.drawLine(-u * 0.16f, -u * 0.58f, -u * 0.12f, -u * 0.42f, mascotStroke)
+        canvas.drawLine(u * 0.16f, -u * 0.58f, u * 0.12f, -u * 0.42f, mascotStroke)
+
+        // Rosy cheeks
+        mascotPaint.color = blush
+        canvas.drawOval(RectF(-u * 0.68f, u * 0.04f, -u * 0.36f, u * 0.22f), mascotPaint)
+        canvas.drawOval(RectF(u * 0.36f, u * 0.04f, u * 0.68f, u * 0.22f), mascotPaint)
+
+        // Eyes
+        drawMascotEyes(canvas, u * 0.34f, -u * 0.06f, u * 0.125f, isBlinking, isHappy, outline)
+
+        // Pink triangle nose + cute ω mouth
+        mascotPaint.color = Color.parseColor("#FB7185")
+        mascotPath.reset()
+        mascotPath.moveTo(-u * 0.07f, u * 0.05f)
+        mascotPath.lineTo(u * 0.07f, u * 0.05f)
+        mascotPath.lineTo(0f, u * 0.13f)
+        mascotPath.close()
+        canvas.drawPath(mascotPath, mascotPaint)
+
+        mascotStroke.color = outline
+        mascotStroke.strokeWidth = u * 0.045f
+        mascotRect.set(-u * 0.18f, u * 0.08f, 0f, u * 0.25f)
+        canvas.drawArc(mascotRect, 15f, 150f, false, mascotStroke)
+        mascotRect.set(0f, u * 0.08f, u * 0.18f, u * 0.25f)
+        canvas.drawArc(mascotRect, 15f, 150f, false, mascotStroke)
+
+        // Whiskers
+        mascotStroke.strokeWidth = u * 0.032f
+        for (dir in intArrayOf(-1, 1)) {
+            canvas.drawLine(dir * u * 0.62f, u * 0.02f, dir * u * 0.98f, -u * 0.04f, mascotStroke)
+            canvas.drawLine(dir * u * 0.64f, u * 0.14f, dir * u * 0.98f, u * 0.18f, mascotStroke)
+        }
+
+        // Cute front paws peeking up
+        mascotPaint.color = cream
+        mascotStroke.strokeWidth = u * 0.045f
+        for (dir in intArrayOf(-1, 1)) {
+            mascotRect.set(dir * u * 0.28f - u * 0.17f, u * 0.44f, dir * u * 0.28f + u * 0.17f, u * 0.72f)
+            canvas.drawOval(mascotRect, mascotPaint)
+            canvas.drawOval(mascotRect, mascotStroke)
+        }
+    }
+
+    private fun drawCuteShiba(canvas: Canvas, u: Float, isBlinking: Boolean, isHappy: Boolean) {
+        val fur = Color.parseColor("#F59E3D")
+        val cream = Color.parseColor("#FFF8EB")
+        val outline = Color.parseColor("#4A2A10")
+        val blush = Color.argb(if (isHappy) 185 else 130, 251, 113, 133)
+
+        // Curled Shiba tail wagging happily
+        val wag = sin(timeSec * (if (isHappy) 11f else 4.2f)) * 12f
+        canvas.save()
+        canvas.translate(u * 0.66f, u * 0.42f)
+        canvas.rotate(wag)
+        mascotPaint.color = fur
+        canvas.drawCircle(0f, 0f, u * 0.28f, mascotPaint)
+        mascotPaint.color = cream
+        canvas.drawCircle(u * 0.06f, -u * 0.05f, u * 0.14f, mascotPaint)
+        canvas.restore()
+
+        // Plump body
+        mascotPaint.color = fur
+        mascotRect.set(-u * 0.60f, u * 0.24f, u * 0.60f, u * 0.92f)
+        canvas.drawOval(mascotRect, mascotPaint)
+        mascotPaint.color = cream
+        mascotRect.set(-u * 0.36f, u * 0.34f, u * 0.36f, u * 0.88f)
+        canvas.drawOval(mascotRect, mascotPaint)
+
+        // Cute red collar with golden bell
+        mascotStroke.color = Color.parseColor("#EF4444")
+        mascotStroke.strokeWidth = u * 0.10f
+        mascotRect.set(-u * 0.46f, u * 0.28f, u * 0.46f, u * 0.62f)
+        canvas.drawArc(mascotRect, 20f, 140f, false, mascotStroke)
+        mascotPaint.color = Color.parseColor("#FACC15")
+        canvas.drawCircle(0f, u * 0.62f, u * 0.10f, mascotPaint)
+
+        // Perked triangular Shiba ears
+        mascotStroke.color = outline
+        mascotStroke.strokeWidth = u * 0.045f
+        for (dir in intArrayOf(-1, 1)) {
+            mascotPath.reset()
+            mascotPath.moveTo(dir * u * 0.22f, -u * 0.56f)
+            mascotPath.lineTo(dir * u * 0.72f, -u * 1.05f)
+            mascotPath.lineTo(dir * u * 0.78f, -u * 0.22f)
+            mascotPath.close()
+            mascotPaint.color = fur
+            canvas.drawPath(mascotPath, mascotPaint)
+            canvas.drawPath(mascotPath, mascotStroke)
+
+            mascotPath.reset()
+            mascotPath.moveTo(dir * u * 0.34f, -u * 0.50f)
+            mascotPath.lineTo(dir * u * 0.64f, -u * 0.84f)
+            mascotPath.lineTo(dir * u * 0.66f, -u * 0.30f)
+            mascotPath.close()
+            mascotPaint.color = cream
+            canvas.drawPath(mascotPath, mascotPaint)
+        }
+
+        // Chubby Shiba head
+        mascotPaint.color = fur
+        mascotRect.set(-u * 0.88f, -u * 0.66f, u * 0.88f, u * 0.60f)
+        canvas.drawOval(mascotRect, mascotPaint)
+        canvas.drawOval(mascotRect, mascotStroke)
+
+        // Signature cream Shiba cheek & muzzle heart-mask
+        mascotPaint.color = cream
+        mascotRect.set(-u * 0.76f, -u * 0.06f, u * 0.08f, u * 0.56f)
+        canvas.drawOval(mascotRect, mascotPaint)
+        mascotRect.set(-u * 0.08f, -u * 0.06f, u * 0.76f, u * 0.56f)
+        canvas.drawOval(mascotRect, mascotPaint)
+        mascotRect.set(-u * 0.38f, -u * 0.20f, u * 0.38f, u * 0.52f)
+        canvas.drawOval(mascotRect, mascotPaint)
+
+        // Iconic oval Shiba eyebrow dots!
+        mascotPaint.color = cream
+        canvas.drawOval(RectF(-u * 0.42f, -u * 0.36f, -u * 0.20f, -u * 0.23f), mascotPaint)
+        canvas.drawOval(RectF(u * 0.20f, -u * 0.36f, u * 0.42f, -u * 0.23f), mascotPaint)
+
+        // Blush + Eyes
+        mascotPaint.color = blush
+        canvas.drawOval(RectF(-u * 0.68f, u * 0.08f, -u * 0.38f, u * 0.25f), mascotPaint)
+        canvas.drawOval(RectF(u * 0.38f, u * 0.08f, u * 0.68f, u * 0.25f), mascotPaint)
+        drawMascotEyes(canvas, u * 0.34f, -u * 0.06f, u * 0.115f, isBlinking, isHappy, outline)
+
+        // Shiny dark nose + happy smiling snout (+ tiny pink tongue when happy!)
+        mascotPaint.color = outline
+        mascotRect.set(-u * 0.11f, u * 0.02f, u * 0.11f, u * 0.16f)
+        canvas.drawOval(mascotRect, mascotPaint)
+
+        if (isHappy) {
+            mascotPaint.color = Color.parseColor("#FB7185")
+            mascotRect.set(-u * 0.09f, u * 0.20f, u * 0.09f, u * 0.37f)
+            canvas.drawOval(mascotRect, mascotPaint)
+        }
+        mascotStroke.color = outline
+        mascotStroke.strokeWidth = u * 0.045f
+        mascotRect.set(-u * 0.20f, u * 0.10f, 0f, u * 0.28f)
+        canvas.drawArc(mascotRect, 15f, 155f, false, mascotStroke)
+        mascotRect.set(0f, u * 0.10f, u * 0.20f, u * 0.28f)
+        canvas.drawArc(mascotRect, 15f, 155f, false, mascotStroke)
+    }
+
+    private fun drawCuteBunny(canvas: Canvas, u: Float, isBlinking: Boolean, isHappy: Boolean) {
+        val fur = Color.parseColor("#FFFDFD")
+        val pinkInner = Color.parseColor("#F9A8D4")
+        val outline = Color.parseColor("#5B2B49")
+        val blush = Color.argb(if (isHappy) 195 else 140, 244, 114, 182)
+
+        mascotStroke.color = outline
+        mascotStroke.strokeWidth = u * 0.045f
+
+        // Two tall bouncy bunny ears (right ear playfully tilts when happy!)
+        val earBounce = sin(timeSec * (if (isHappy) 8f else 2.5f)) * 5f
+        for (dir in intArrayOf(-1, 1)) {
+            canvas.save()
+            val tilt = if (dir == 1) (12f + earBounce + if (isHappy) 14f else 0f) else (-10f - earBounce * 0.5f)
+            canvas.translate(dir * u * 0.30f, -u * 0.52f)
+            canvas.rotate(tilt)
+            mascotPaint.color = fur
+            mascotRect.set(-u * 0.21f, -u * 0.92f, u * 0.21f, u * 0.16f)
+            canvas.drawOval(mascotRect, mascotPaint)
+            canvas.drawOval(mascotRect, mascotStroke)
+
+            mascotPaint.color = pinkInner
+            mascotRect.set(-u * 0.11f, -u * 0.74f, u * 0.11f, -u * 0.02f)
+            canvas.drawOval(mascotRect, mascotPaint)
+            canvas.restore()
+        }
+
+        // Fluffy body
+        mascotPaint.color = fur
+        mascotRect.set(-u * 0.56f, u * 0.24f, u * 0.56f, u * 0.90f)
+        canvas.drawOval(mascotRect, mascotPaint)
+        canvas.drawOval(mascotRect, mascotStroke)
+
+        // Soft round bunny head
+        mascotPaint.color = fur
+        mascotRect.set(-u * 0.82f, -u * 0.60f, u * 0.82f, u * 0.62f)
+        canvas.drawOval(mascotRect, mascotPaint)
+        canvas.drawOval(mascotRect, mascotStroke)
+
+        // Rosy blush + Eyes
+        mascotPaint.color = blush
+        canvas.drawOval(RectF(-u * 0.64f, u * 0.08f, -u * 0.34f, u * 0.25f), mascotPaint)
+        canvas.drawOval(RectF(u * 0.34f, u * 0.08f, u * 0.64f, u * 0.25f), mascotPaint)
+        drawMascotEyes(canvas, u * 0.32f, -u * 0.04f, u * 0.12f, isBlinking, isHappy, outline)
+
+        // Tiny pink bunny nose & Y smile
+        mascotPaint.color = Color.parseColor("#EC4899")
+        canvas.drawOval(RectF(-u * 0.07f, u * 0.06f, u * 0.07f, u * 0.15f), mascotPaint)
+        mascotStroke.color = outline
+        mascotStroke.strokeWidth = u * 0.042f
+        canvas.drawLine(0f, u * 0.14f, 0f, u * 0.22f, mascotStroke)
+        canvas.drawLine(0f, u * 0.22f, -u * 0.11f, u * 0.28f, mascotStroke)
+        canvas.drawLine(0f, u * 0.22f, u * 0.11f, u * 0.28f, mascotStroke)
+
+        // Tiny paws holding a pink strawberry heart!
+        drawHeartShape(canvas, 0f, u * 0.62f, u * 0.17f, 0f, 235, Color.parseColor("#F472B6"))
+        mascotPaint.color = fur
+        for (dir in intArrayOf(-1, 1)) {
+            mascotRect.set(dir * u * 0.26f - u * 0.15f, u * 0.48f, dir * u * 0.26f + u * 0.15f, u * 0.72f)
+            canvas.drawOval(mascotRect, mascotPaint)
+            canvas.drawOval(mascotRect, mascotStroke)
+        }
+    }
+
+    private fun drawCutePanda(canvas: Canvas, u: Float, isBlinking: Boolean, isHappy: Boolean) {
+        val white = Color.parseColor("#FFFFFF")
+        val dark = Color.parseColor("#24292F")
+        val blush = Color.argb(if (isHappy) 185 else 130, 251, 113, 133)
+
+        // Plump dark shoulders + snow-white tummy
+        mascotPaint.color = dark
+        mascotRect.set(-u * 0.64f, u * 0.22f, u * 0.64f, u * 0.92f)
+        canvas.drawOval(mascotRect, mascotPaint)
+        mascotPaint.color = white
+        mascotRect.set(-u * 0.42f, u * 0.42f, u * 0.42f, u * 0.88f)
+        canvas.drawOval(mascotRect, mascotPaint)
+
+        // Round black panda ears
+        mascotPaint.color = dark
+        canvas.drawCircle(-u * 0.60f, -u * 0.56f, u * 0.28f, mascotPaint)
+        canvas.drawCircle(u * 0.60f, -u * 0.56f, u * 0.28f, mascotPaint)
+
+        // Chubby snow-white panda head
+        mascotPaint.color = white
+        mascotRect.set(-u * 0.86f, -u * 0.62f, u * 0.86f, u * 0.62f)
+        canvas.drawOval(mascotRect, mascotPaint)
+        mascotStroke.color = dark
+        mascotStroke.strokeWidth = u * 0.045f
+        canvas.drawOval(mascotRect, mascotStroke)
+
+        // Iconic tilted dark eye patches
+        for (dir in intArrayOf(-1, 1)) {
+            canvas.save()
+            canvas.translate(dir * u * 0.35f, -u * 0.02f)
+            canvas.rotate(dir * 22f)
+            mascotPaint.color = dark
+            mascotRect.set(-u * 0.24f, -u * 0.20f, u * 0.24f, u * 0.20f)
+            canvas.drawOval(mascotRect, mascotPaint)
+            canvas.restore()
+        }
+
+        // Sparkling bright eyes inside dark patches!
+        val eyeColor = if (isHappy || isBlinking) Color.WHITE else Color.parseColor("#111827")
+        if (isHappy || isBlinking) {
+            drawMascotEyes(canvas, u * 0.35f, -u * 0.02f, u * 0.105f, isBlinking, isHappy, Color.WHITE)
+        } else {
+            val lx = mascotLookX * u * 0.035f
+            val ly = mascotLookY * u * 0.03f
+            for (dir in intArrayOf(-1, 1)) {
+                val ex = dir * u * 0.35f + lx
+                val ey = -u * 0.02f + ly
+                mascotPaint.color = Color.WHITE
+                canvas.drawCircle(ex, ey, u * 0.095f, mascotPaint)
+                mascotPaint.color = eyeColor
+                canvas.drawCircle(ex + lx * 0.4f, ey + ly * 0.4f, u * 0.055f, mascotPaint)
+                mascotPaint.color = Color.WHITE
+                canvas.drawCircle(ex - u * 0.03f, ey - u * 0.03f, u * 0.03f, mascotPaint)
+            }
+        }
+
+        // Rosy cheeks + tiny nose & smile
+        mascotPaint.color = blush
+        canvas.drawOval(RectF(-u * 0.68f, u * 0.12f, -u * 0.40f, u * 0.28f), mascotPaint)
+        canvas.drawOval(RectF(u * 0.40f, u * 0.12f, u * 0.68f, u * 0.28f), mascotPaint)
+
+        mascotPaint.color = dark
+        canvas.drawOval(RectF(-u * 0.10f, u * 0.08f, u * 0.10f, u * 0.20f), mascotPaint)
+        mascotStroke.color = dark
+        mascotStroke.strokeWidth = u * 0.042f
+        mascotRect.set(-u * 0.16f, u * 0.15f, 0f, u * 0.30f)
+        canvas.drawArc(mascotRect, 15f, 150f, false, mascotStroke)
+        mascotRect.set(0f, u * 0.15f, u * 0.16f, u * 0.30f)
+        canvas.drawArc(mascotRect, 15f, 150f, false, mascotStroke)
+
+        // Cute green bamboo leaf tucked by ear!
+        mascotPaint.color = Color.parseColor("#22C55E")
+        canvas.save()
+        canvas.translate(-u * 0.38f, -u * 0.64f)
+        canvas.rotate(-28f + sin(timeSec * 2.5f) * 6f)
+        mascotRect.set(-u * 0.22f, -u * 0.09f, u * 0.22f, u * 0.09f)
+        canvas.drawOval(mascotRect, mascotPaint)
+        canvas.restore()
+    }
+
+    private fun drawCuteWhale(canvas: Canvas, u: Float, isBlinking: Boolean, isHappy: Boolean) {
+        val bodyCol = Color.parseColor("#38BDF8")
+        val bellyCol = Color.parseColor("#E0F2FE")
+        val finCol = Color.parseColor("#0284C7")
+        val eyeCol = Color.parseColor("#0F172A")
+
+        // Playful water-spout + floating droplets above blowhole!
+        val spoutScale = if (isHappy) 1.35f else 0.95f
+        val spoutPhase = (timeSec * 1.4f) % 1f
+        mascotStroke.color = Color.argb(195, 186, 230, 253)
+        mascotStroke.strokeWidth = u * 0.055f
+        mascotPath.reset()
+        mascotPath.moveTo(-u * 0.12f, -u * 0.56f)
+        mascotPath.quadTo(-u * 0.18f, -u * (0.98f * spoutScale), -u * 0.44f, -u * (0.86f * spoutScale))
+        canvas.drawPath(mascotPath, mascotStroke)
+        mascotPath.reset()
+        mascotPath.moveTo(-u * 0.12f, -u * 0.56f)
+        mascotPath.quadTo(-u * 0.06f, -u * (0.98f * spoutScale), u * 0.20f, -u * (0.86f * spoutScale))
+        canvas.drawPath(mascotPath, mascotStroke)
+        val dropAlpha = ((1f - spoutPhase) * 220f).toInt().coerceIn(30, 230)
+        mascotPaint.color = Color.argb(dropAlpha, 224, 242, 254)
+        canvas.drawCircle(-u * 0.48f, -u * (0.88f * spoutScale) - spoutPhase * u * 0.22f, u * 0.06f, mascotPaint)
+        canvas.drawCircle(u * 0.24f, -u * (0.88f * spoutScale) - spoutPhase * u * 0.22f, u * 0.06f, mascotPaint)
+
+        // Swishing whale tail fluke on the right
+        val tailFlap = sin(timeSec * (if (isHappy) 9f else 3.2f)) * 12f
+        canvas.save()
+        canvas.translate(u * 0.88f, u * 0.02f)
+        canvas.rotate(tailFlap)
+        mascotPaint.color = bodyCol
+        mascotPath.reset()
+        mascotPath.moveTo(-u * 0.18f, u * 0.08f)
+        mascotPath.quadTo(u * 0.22f, u * 0.06f, u * 0.42f, -u * 0.34f)
+        mascotPath.quadTo(u * 0.12f, -u * 0.36f, u * 0.05f, -u * 0.12f)
+        mascotPath.quadTo(u * 0.18f, -u * 0.06f, u * 0.44f, u * 0.24f)
+        mascotPath.quadTo(u * 0.10f, u * 0.32f, -u * 0.18f, u * 0.18f)
+        mascotPath.close()
+        canvas.drawPath(mascotPath, mascotPaint)
+        canvas.restore()
+
+        // Plump adorable baby whale body
+        mascotPaint.color = bodyCol
+        mascotRect.set(-u * 1.05f, -u * 0.58f, u * 0.92f, u * 0.56f)
+        canvas.drawOval(mascotRect, mascotPaint)
+
+        // Pearl-white belly curve
+        mascotPaint.color = bellyCol
+        mascotRect.set(-u * 0.96f, u * 0.06f, u * 0.42f, u * 0.54f)
+        canvas.drawArc(mascotRect, 0f, 180f, true, mascotPaint)
+
+        // Gently flapping side fin
+        canvas.save()
+        canvas.translate(u * 0.06f, u * 0.22f)
+        canvas.rotate(18f + sin(timeSec * 3.6f) * 10f)
+        mascotPaint.color = finCol
+        mascotRect.set(-u * 0.24f, -u * 0.11f, u * 0.24f, u * 0.14f)
+        canvas.drawOval(mascotRect, mascotPaint)
+        canvas.restore()
+
+        // Glossy eye + rosy cheek + sweet smile
+        val ex = -u * 0.54f + mascotLookX * u * 0.04f
+        val ey = -u * 0.04f + mascotLookY * u * 0.03f
+        if (isHappy) {
+            mascotStroke.color = eyeCol
+            mascotStroke.strokeWidth = u * 0.055f
+            mascotRect.set(ex - u * 0.12f, ey - u * 0.08f, ex + u * 0.12f, ey + u * 0.10f)
+            canvas.drawArc(mascotRect, 200f, 140f, false, mascotStroke)
+        } else if (isBlinking) {
+            mascotStroke.color = eyeCol
+            mascotStroke.strokeWidth = u * 0.05f
+            canvas.drawLine(ex - u * 0.10f, ey, ex + u * 0.10f, ey, mascotStroke)
+        } else {
+            mascotPaint.color = eyeCol
+            canvas.drawCircle(ex, ey, u * 0.11f, mascotPaint)
+            mascotPaint.color = Color.WHITE
+            canvas.drawCircle(ex - u * 0.035f, ey - u * 0.035f, u * 0.04f, mascotPaint)
+        }
+
+        mascotPaint.color = Color.argb(if (isHappy) 195 else 145, 244, 114, 182)
+        canvas.drawOval(RectF(-u * 0.44f, u * 0.06f, -u * 0.20f, u * 0.20f), mascotPaint)
+
+        mascotStroke.color = eyeCol
+        mascotStroke.strokeWidth = u * 0.04f
+        mascotRect.set(-u * 0.94f, -u * 0.02f, -u * 0.54f, u * 0.24f)
+        canvas.drawArc(mascotRect, 15f, 135f, false, mascotStroke)
     }
 }

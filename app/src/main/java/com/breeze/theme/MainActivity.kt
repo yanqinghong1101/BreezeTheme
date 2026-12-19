@@ -414,7 +414,11 @@ private fun BreezeStudioScreen(
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                if (preset.isTech) "TECH" else "FRESH",
+                                when {
+                                    preset.isTech -> "TECH"
+                                    preset.isCute -> "CUTE"
+                                    else -> "FRESH"
+                                },
                                 color = secondaryAccent,
                                 fontSize = 9.5.sp,
                                 fontWeight = FontWeight.Bold,
@@ -455,7 +459,11 @@ private fun BreezeStudioScreen(
                         letterSpacing = 1.5.sp
                     )
                     Text(
-                        "$dateStr · 双击画面脉冲爆发 · 滑动召唤${if (preset.isTech) "神经光束" else "流光水波"}",
+                        when {
+                            preset.isCute -> "$dateStr · 轻点摸头触发爱心跳跃 · 滑动逗弄萌宠眼神"
+                            preset.isTech -> "$dateStr · 双击画面脉冲爆发 · 滑动召唤神经光束"
+                            else -> "$dateStr · 双击画面脉冲爆发 · 滑动召唤流光水波"
+                        },
                         color = textSub,
                         fontSize = 11.5.sp
                     )
@@ -521,13 +529,18 @@ private fun BreezeStudioScreen(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(11.dp)
             ) {
-                // Header + Category Filter Pills
+                // Header + Category Filter Pills (horizontally scrollable for Fresh / Cute / Tech!)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
                         ThemeCategory.entries.forEach { cat ->
                             val active = selectedCategory == cat
                             val chipScale by animateFloatAsState(
@@ -544,21 +557,25 @@ private fun BreezeStudioScreen(
                                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         selectedCategory = cat
                                     }
-                                    .padding(horizontal = 11.dp, vertical = 6.dp)
+                                    .padding(horizontal = 10.dp, vertical = 6.dp)
                             ) {
                                 Text(
                                     cat.displayName,
                                     color = if (active) (if (preset.isDark && preset.isTech) Color(0xFF040714) else Color.White) else textMain,
                                     fontSize = 12.sp,
-                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium
+                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                    maxLines = 1
                                 )
                             }
                         }
                     }
-                    TextButton(onClick = {
-                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        showAdvanced = !showAdvanced
-                    }) {
+                    TextButton(
+                        onClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            showAdvanced = !showAdvanced
+                        },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                    ) {
                         Text(if (showAdvanced) "收起微调" else "动效微调", color = accentColor, fontSize = 12.sp)
                     }
                 }
@@ -621,7 +638,15 @@ private fun BreezeStudioScreen(
                             valueRange = 0.4f..1.8f
                         )
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            MiniToggle(if (preset.isTech) "HUD脉冲波" else "触控水波", settings.enableTouchRipples, textMain) {
+                            MiniToggle(
+                                when {
+                                    preset.isTech -> "HUD脉冲波"
+                                    preset.isCute -> "萌宠爱心波纹"
+                                    else -> "触控水波"
+                                },
+                                settings.enableTouchRipples,
+                                textMain
+                            ) {
                                 applySettings(settings.copy(enableTouchRipples = it))
                             }
                             MiniToggle("指尖光束/尾迹", settings.enableFingerParticles, textMain) {
@@ -632,7 +657,15 @@ private fun BreezeStudioScreen(
                             MiniToggle("3D陀螺仪视差", settings.enableGyroParallax, textMain) {
                                 applySettings(settings.copy(enableGyroParallax = it))
                             }
-                            MiniToggle(if (preset.isTech) "3D透视网格" else "流体波浪带", settings.enableWaveRibbons, textMain) {
+                            MiniToggle(
+                                when {
+                                    preset.isTech -> "3D透视网格"
+                                    preset.isCute -> "萌宠互动角色"
+                                    else -> "流体波浪带"
+                                },
+                                settings.enableWaveRibbons,
+                                textMain
+                            ) {
                                 applySettings(settings.copy(enableWaveRibbons = it))
                             }
                         }

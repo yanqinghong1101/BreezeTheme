@@ -6,7 +6,17 @@ import android.content.Intent
 enum class ThemeCategory(val displayName: String) {
     ALL("全部"),
     FRESH("清新治愈"),
+    CUTE("萌宠治愈"),
     TECH("未来科技")
+}
+
+enum class AnimalMascot {
+    NONE,
+    CAT,
+    SHIBA,
+    BUNNY,
+    PANDA,
+    WHALE
 }
 
 enum class ParticleStyle(val displayName: String, val icon: String) {
@@ -14,6 +24,9 @@ enum class ParticleStyle(val displayName: String, val icon: String) {
     PETALS("飘落樱瓣", "🌸"),
     SPARKLES("星光微尘", "✨"),
     LEAVES("清风叶影", "🍃"),
+    PAW_PRINTS("软萌肉垫", "🐾"),
+    CUTE_HEARTS("元气爱心", "💕"),
+    MINI_FISH("星海小鱼", "🐟"),
     NEURAL_NET("神经光网", "🌐"),
     DATA_STREAM("赛博光流", "⚡"),
     HEX_NODES("全息六边", "⬡")
@@ -37,7 +50,8 @@ enum class BreezePreset(
     val secondaryAccent: Int,
     val textPrimary: Int,
     val textSecondary: Int,
-    val defaultParticleStyle: ParticleStyle
+    val defaultParticleStyle: ParticleStyle,
+    val mascot: AnimalMascot = AnimalMascot.NONE
 ) {
     // --- 清新治愈系列 (6套) ---
     MINT_DEW(
@@ -241,7 +255,116 @@ enum class BreezePreset(
         textPrimary = 0xFF0F172A.toInt(),
         textSecondary = 0xFF475569.toInt(),
         defaultParticleStyle = ParticleStyle.NEURAL_NET
+    ),
+
+    // --- 萌宠治愈系列 (5套) ---
+    CREAM_CAT(
+        id = "cream_cat",
+        title = "奶霜猫咪",
+        subtitle = "软萌奶猫与粉色小肉垫",
+        emoji = "🐱",
+        category = ThemeCategory.CUTE,
+        isDark = false,
+        isTech = false,
+        bgTop = 0xFFFFF8F2.toInt(),
+        bgMid = 0xFFFFEFE6.toInt(),
+        bgBottom = 0xFFFFF4F6.toInt(),
+        orbColors = intArrayOf(0x77FBCFE8.toInt(), 0x77FDE68A.toInt(), 0x70FED7AA.toInt(), 0x88FFFFFF.toInt()),
+        waveColor = 0x3FF472B6.toInt(),
+        particleColor = 0xDDF472B6.toInt(),
+        accentColor = 0xFFE11D74.toInt(),
+        secondaryAccent = 0xFFFB923C.toInt(),
+        textPrimary = 0xFF3E2228.toInt(),
+        textSecondary = 0xFF835B63.toInt(),
+        defaultParticleStyle = ParticleStyle.PAW_PRINTS,
+        mascot = AnimalMascot.CAT
+    ),
+    SUNNY_SHIBA(
+        id = "sunny_shiba",
+        title = "晴日柴犬",
+        subtitle = "元气暖阳柴柴与摇尾巴",
+        emoji = "🐕",
+        category = ThemeCategory.CUTE,
+        isDark = false,
+        isTech = false,
+        bgTop = 0xFFFFFBEB.toInt(),
+        bgMid = 0xFFFEF3C7.toInt(),
+        bgBottom = 0xFFFFF7ED.toInt(),
+        orbColors = intArrayOf(0x80FCD34D.toInt(), 0x77FDBA74.toInt(), 0x66FCA5A5.toInt(), 0x88FFFFFF.toInt()),
+        waveColor = 0x42F59E0B.toInt(),
+        particleColor = 0xDDE58E26.toInt(),
+        accentColor = 0xFFD97706.toInt(),
+        secondaryAccent = 0xFFFB7185.toInt(),
+        textPrimary = 0xFF422006.toInt(),
+        textSecondary = 0xFF855226.toInt(),
+        defaultParticleStyle = ParticleStyle.PAW_PRINTS,
+        mascot = AnimalMascot.SHIBA
+    ),
+    BERRY_BUNNY(
+        id = "berry_bunny",
+        title = "草莓兔兔",
+        subtitle = "软绵垂耳兔与元气爱心",
+        emoji = "🐰",
+        category = ThemeCategory.CUTE,
+        isDark = false,
+        isTech = false,
+        bgTop = 0xFFFFF1F6.toInt(),
+        bgMid = 0xFFFCE7F3.toInt(),
+        bgBottom = 0xFFF5F3FF.toInt(),
+        orbColors = intArrayOf(0x80F9A8D4.toInt(), 0x77DDD6FE.toInt(), 0x70FDA4AF.toInt(), 0x88FFFFFF.toInt()),
+        waveColor = 0x3BEC4899.toInt(),
+        particleColor = 0xDDF472B6.toInt(),
+        accentColor = 0xFFEC4899.toInt(),
+        secondaryAccent = 0xFFA855F7.toInt(),
+        textPrimary = 0xFF431836.toInt(),
+        textSecondary = 0xFF865475.toInt(),
+        defaultParticleStyle = ParticleStyle.CUTE_HEARTS,
+        mascot = AnimalMascot.BUNNY
+    ),
+    BAMBOO_PANDA(
+        id = "bamboo_panda",
+        title = "竹林团子",
+        subtitle = "圆滚滚小熊猫与清风竹叶",
+        emoji = "🐼",
+        category = ThemeCategory.CUTE,
+        isDark = false,
+        isTech = false,
+        bgTop = 0xFFF2FBF5.toInt(),
+        bgMid = 0xFFE2F7EA.toInt(),
+        bgBottom = 0xFFF7FEE7.toInt(),
+        orbColors = intArrayOf(0x7886EFAC.toInt(), 0x70A7F3D0.toInt(), 0x66D9F99D.toInt(), 0x88FFFFFF.toInt()),
+        waveColor = 0x3D22C55E.toInt(),
+        particleColor = 0xCC22C55E.toInt(),
+        accentColor = 0xFF16A34A.toInt(),
+        secondaryAccent = 0xFF10B981.toInt(),
+        textPrimary = 0xFF143120.toInt(),
+        textSecondary = 0xFF4B6D57.toInt(),
+        defaultParticleStyle = ParticleStyle.LEAVES,
+        mascot = AnimalMascot.PANDA
+    ),
+    DREAM_WHALE(
+        id = "dream_whale",
+        title = "星海蓝鲸",
+        subtitle = "治愈夜空小鲸鱼与星海鱼群",
+        emoji = "🐳",
+        category = ThemeCategory.CUTE,
+        isDark = true,
+        isTech = false,
+        bgTop = 0xFF0A1931.toInt(),
+        bgMid = 0xFF132D54.toInt(),
+        bgBottom = 0xFF0B1F3A.toInt(),
+        orbColors = intArrayOf(0x6638BDF8.toInt(), 0x55818CF8.toInt(), 0x552DD4BF.toInt(), 0x447DD3FC.toInt()),
+        waveColor = 0x4238BDF8.toInt(),
+        particleColor = 0xDD7DD3FC.toInt(),
+        accentColor = 0xFF38BDF8.toInt(),
+        secondaryAccent = 0xFFF472B6.toInt(),
+        textPrimary = 0xFFF0F9FF.toInt(),
+        textSecondary = 0xFF93C5FD.toInt(),
+        defaultParticleStyle = ParticleStyle.MINI_FISH,
+        mascot = AnimalMascot.WHALE
     );
+
+    val isCute: Boolean get() = category == ThemeCategory.CUTE
 
     companion object {
         fun fromId(id: String?): BreezePreset = entries.find { it.id == id } ?: MINT_DEW
