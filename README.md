@@ -4,8 +4,8 @@
 > 清新治愈 × 萌宠治愈 × 未来科技 · 零广告 · 零联网权限 · 保留系统原生全面屏手势
 
 [![Android](https://img.shields.io/badge/Android-8.0%2B%20(API%2026%2B)-3DDC84?logo=android&logoColor=white)](#下载与安装)
-[![Kotlin](https://img.shields.io/badge/Kotlin-2.0.21-7F52FF?logo=kotlin&logoColor=white)](#技术栈与架构)
-[![Jetpack Compose](https://img.shields.io/badge/Jetpack%20Compose-Material%203-4285F4?logo=jetpackcompose&logoColor=white)](#技术栈与架构)
+[![Kotlin](https://img.shields.io/badge/Kotlin-2.0.21-7F52FF?logo=kotlin&logoColor=white)](#技术栈与本地构建)
+[![Jetpack Compose](https://img.shields.io/badge/Jetpack%20Compose-Material%203-4285F4?logo=jetpackcompose&logoColor=white)](#技术栈与本地构建)
 [![Privacy](https://img.shields.io/badge/Network%20Permission-None%20(100%25%20Offline)-0D9488)](#纯净与省电设计)
 [![License](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
@@ -58,10 +58,9 @@
   - 科技主题下轻点触发**旋转分段式全息 HUD 锁定光环 + 十字准星冲击波**；
   - **双击任意空白处**释放全屏超脉冲爆发与双倍粒子飞散。
 - **🧭 3D 陀螺仪视差 & 桌面切屏联动**：倾斜手机或左右滑动切屏时，多层极光、3D 透视网格、流体波浪与前景粒子呈现自然景深视差。
-- **🧊 双模式动态主题图标工坊（应用岛微件 + 1×1 单图标自由摆）**：
-  - **方案一 · 🧊 主题联动应用岛（4×2，完全无角标）**：自选 1~8 款常用 App，保留原应用核心标志并实时套用当前主题（萌宠耳朵与肉垫/爱心、赛博霓虹 HUD 框、清新磨砂水光框），桌面一键换肤整组图标秒变身；
-  - **方案二 · 🎯 1×1 单图标自由摆放（动态换肤快捷方式）**：将手机任意 App 单独生成 1×1 主题图标放到桌面自由拖拽/进文件夹，通过 `ShortcutManager.updateShortcuts()` 随主题切换自动原地同步换肤（并支持一键全部刷新）；
-  - **配套磨砂小组件**：**清风磨砂灵动时钟（4×2）** + **一键换肤胶囊（2×1）**，点击换肤时壁纸、时钟、应用岛与所有 1×1 单图标同步联动。
+- **🧊 联动磨砂玻璃桌面小组件（2 款）**：
+  - **清风磨砂灵动时钟（4×2）**：原生 `TextClock` 零耗电走时 + 时段问候语 + 点击右上角即可秒切主题；
+  - **一键换肤胶囊（2×1）**：放在桌面轻点一下，无需打开 App 即可让桌面壁纸、锁屏壁纸与所有小组件同步换肤。
 - **🎛️ 丝滑应用微交互**：420ms 全局色域平滑过渡（`animateColorAsState`）、弹簧按压回弹（`Spring`）、触感震动反馈（Haptics）、全屏纯享互动模式与随机换肤骰子。
 
 ---
@@ -69,16 +68,19 @@
 ## 📦 下载与安装
 
 ### 直接下载安装包（推荐）
-- 最新版已签名 APK：**[`releases/BreezeTheme-v1.4.0.apk`](releases/BreezeTheme-v1.4.0.apk)**（约 10 MB，支持 Android 8.0 ~ Android 17+）
+- 最新版已签名 APK：**[`releases/BreezeTheme-v1.4.1.apk`](releases/BreezeTheme-v1.4.1.apk)**（约 10 MB，支持 Android 8.0 ~ Android 17+）
 - 也可在右侧 [GitHub Releases](../../releases) 页面下载最新正式版。
 
 ### 使用方法
-1. 安装 `BreezeTheme-v1.4.0.apk` 并打开 **清风主题 Breeze**；
+1. 安装 `BreezeTheme-v1.4.1.apk` 并打开 **清风主题 Breeze**；
 2. 挑选喜欢的「清新治愈」「萌宠治愈」或「未来科技」主题，支持自定义 10 种粒子类型、密度、速度与各项交互开关；
 3. 点击底部 **「一键应用到桌面与锁屏」**：
    - 小米 HyperOS 机型会自动调起系统动态壁纸选择器，点选 **「清风 · 交互动态主题壁纸」→ 应用** 即可；
-4. 点击 **「主题动态图标工坊（应用岛 · 1×1 单图标）」**，可在「联动应用岛（无角标微件）」与「1×1 单图标（自由摆放）」两种模式间自由切换，实时预览换肤图标效果并一键固定到桌面；也可添加 **「磨砂时钟组件」 / 「一键换肤胶囊」**：
+4. 点击 **「添加磨砂时钟组件」 / 「添加一键换肤胶囊」**，把配套小组件固定到手机桌面：
    - 若小米 HyperOS 首次拦截了添加弹窗，应用会自动检测并弹出引导卡片，点击 **「去开启权限」** 将 **「桌面快捷方式」** 设为「始终允许」后返回，即可自动弹出系统确认窗口并带实时主题预览。
+
+### 💡 小米 HyperOS 混搭小贴士（免 Root 最佳体验）
+- 如需修改原位置系统应用图标或全手机全局字体，可直接在小米自带的 **「主题壁纸 → 我的 → 混搭」** 中单独应用喜欢的官方图标包与全局字体，再配合 **清风主题 Breeze** 的 120Hz 交互动态壁纸与磨砂小组件，两者互不冲突且完整保留系统原生全面屏手势。
 
 ---
 

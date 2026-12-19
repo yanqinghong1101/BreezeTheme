@@ -12,14 +12,6 @@
         android:name="android.software.live_wallpaper"
         android:required="true" />
 
-    <!-- Discover launchable user apps for the Theme-Synced App Island widget -->
-    <queries>
-        <intent>
-            <action android:name="android.intent.action.MAIN" />
-            <category android:name="android.intent.category.LAUNCHER" />
-        </intent>
-    </queries>
-
     <application
         android:allowBackup="true"
         android:icon="@mipmap/ic_launcher"
@@ -37,27 +29,6 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
-
-        <!-- Zero-flicker trampoline for 1x1 dynamically themed pinned app shortcuts -->
-        <activity
-            android:name=".widget.ThemedAppLauncherActivity"
-            android:excludeFromRecents="true"
-            android:exported="true"
-            android:noHistory="true"
-            android:theme="@android:style/Theme.Translucent.NoTitleBar">
-            <intent-filter>
-                <action android:name="com.breeze.theme.ACTION_LAUNCH_THEMED_APP" />
-                <category android:name="android.intent.category.DEFAULT" />
-            </intent-filter>
-        </activity>
-
-        <receiver
-            android:name=".widget.ThemedShortcutPinnedReceiver"
-            android:exported="false">
-            <intent-filter>
-                <action android:name="com.breeze.theme.ACTION_SHORTCUT_PINNED" />
-            </intent-filter>
-        </receiver>
 
         <!-- 120Hz Interactive Fresh Live Wallpaper Service -->
         <service
@@ -103,22 +74,6 @@
             <meta-data
                 android:name="android.appwidget.provider"
                 android:resource="@xml/widget_switcher_info" />
-        </receiver>
-
-        <!-- Widget 3: Theme-Synced App Island Dock (4x2, Zero Corner Badge!) -->
-        <receiver
-            android:name=".widget.BreezeAppDockWidgetProvider"
-            android:exported="true"
-            android:label="清风 · 主题联动应用岛">
-            <intent-filter>
-                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
-                <action android:name="com.breeze.theme.ACTION_THEME_CHANGED" />
-                <action android:name="com.breeze.theme.ACTION_NEXT_THEME" />
-                <action android:name="com.breeze.theme.ACTION_WIDGET_PINNED" />
-            </intent-filter>
-            <meta-data
-                android:name="android.appwidget.provider"
-                android:resource="@xml/widget_app_dock_info" />
         </receiver>
 
     </application>
