@@ -5,6 +5,8 @@
     <!-- Strictly offline & ad-free -->
     <uses-permission android:name="android.permission.INTERNET" tools:node="remove" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" tools:node="remove" />
+    <!-- Allows MIUI/HyperOS to expose the Home Screen Shortcut permission toggle for widget pinning -->
+    <uses-permission android:name="com.android.launcher.permission.INSTALL_SHORTCUT" />
 
     <uses-feature
         android:name="android.software.live_wallpaper"
@@ -51,6 +53,7 @@
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
                 <action android:name="com.breeze.theme.ACTION_THEME_CHANGED" />
                 <action android:name="com.breeze.theme.ACTION_NEXT_THEME" />
+                <action android:name="com.breeze.theme.ACTION_WIDGET_PINNED" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"
@@ -66,6 +69,7 @@
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
                 <action android:name="com.breeze.theme.ACTION_THEME_CHANGED" />
                 <action android:name="com.breeze.theme.ACTION_NEXT_THEME" />
+                <action android:name="com.breeze.theme.ACTION_WIDGET_PINNED" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"

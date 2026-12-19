@@ -1,6 +1,8 @@
 package com.breeze.theme
 
 import android.annotation.SuppressLint
+import android.app.AppOpsManager
+import android.app.PendingIntent
 import android.app.WallpaperManager
 import android.appwidget.AppWidgetManager
 import android.content.ComponentName
@@ -11,8 +13,11 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Process
+import android.provider.Settings
 import android.view.MotionEvent
 import android.view.View
 import android.widget.Toast
@@ -58,17 +63,58 @@ import com.breeze.theme.wallpaper.BreezeSceneRenderer
 import com.breeze.theme.widget.BreezeClockWidgetProvider
 import com.breeze.theme.widget.BreezeSwitcherWidgetProvider
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+private data class PendingWidgetPin(
+    val providerClass: Class<*>,
+    val label: String
+)
+
 class MainActivity : ComponentActivity() {
+    @Volatile
+    var focusLostSincePin: Boolean = false
+        private set
+
+    @Volatile
+    var pausedSincePin: Boolean = false
+        private set
+
+    private val resumeTick = mutableIntStateOf(0)
+
+    fun resetPinTracking() {
+        focusLostSincePin = false
+        pausedSincePin = false
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (!hasFocus) {
+            focusLostSincePin = true
+        }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        pausedSincePin = true
+    }
+
+    override fun onResume() {
+        super.onResume()
+        resumeTick.intValue += 1
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
             MaterialTheme {
-                BreezeStudioScreen()
+                BreezeStudioScreen(
+                    activity = this,
+                    resumeTick = resumeTick.intValue
+                )
             }
         }
     }
@@ -138,9 +184,13 @@ private class BreezeLivePreviewView(context: Context, initialSettings: BreezeSet
 }
 
 @Composable
-private fun BreezeStudioScreen() {
+private fun BreezeStudioScreen(
+    activity: MainActivity,
+    resumeTick: Int
+) {
     val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
 
     var settings by remember { mutableStateOf(BreezePrefs.load(context)) }
     var selectedCategory by remember { mutableStateOf(ThemeCategory.ALL) }
@@ -148,6 +198,9 @@ private fun BreezeStudioScreen() {
     var panelCollapsed by remember { mutableStateOf(false) }
     var previewViewRef by remember { mutableStateOf<BreezeLivePreviewView?>(null) }
     var clockPopTrigger by remember { mutableStateOf(false) }
+    var pinHelpTarget by remember { mutableStateOf<PendingWidgetPin?>(null) }
+    var pendingAutoRetryPin by remember { mutableStateOf<PendingWidgetPin?>(null) }
+    var pinRequestInFlight by remember { mutableStateOf(false) }
 
     val preset = settings.preset
 
@@ -214,6 +267,98 @@ private fun BreezeStudioScreen() {
         val all = BreezePreset.entries
         val next = all[(all.indexOf(preset) + 1) % all.size]
         applySettings(settings.copy(preset = next, particleStyle = next.defaultParticleStyle), triggerShockwave = true)
+    }
+
+    fun triggerPinWidget(providerClass: Class<*>, label: String, isAutoRetry: Boolean = false) {
+        if (pinRequestInFlight) return
+        val mgr = AppWidgetManager.getInstance(context)
+        val provider = ComponentName(context, providerClass)
+
+        if (!mgr.isRequestPinAppWidgetSupported) {
+            pinHelpTarget = PendingWidgetPin(providerClass, label)
+            return
+        }
+
+        // On Xiaomi HyperOS / MIUI, OP_INSTALL_SHORTCUT (10017) defaults to ignore and
+        // causes com.miui.home to silently drop CONFIRM_PIN_APPWIDGET without showing any dialog.
+        val miuiAllowed = checkMiuiShortcutPermission(context)
+        if (miuiAllowed == false) {
+            if (isAutoRetry) {
+                Toast.makeText(context, "未开启「桌面快捷方式」权限，可在桌面长按空白处手动添加", Toast.LENGTH_LONG).show()
+            } else {
+                pinHelpTarget = PendingWidgetPin(providerClass, label)
+            }
+            return
+        }
+
+        val previewViews = when (providerClass) {
+            BreezeClockWidgetProvider::class.java -> BreezeClockWidgetProvider.buildRemoteViews(context)
+            BreezeSwitcherWidgetProvider::class.java -> BreezeSwitcherWidgetProvider.buildRemoteViews(context)
+            else -> null
+        }
+        val extras = previewViews?.let { rv ->
+            Bundle().apply { putParcelable(AppWidgetManager.EXTRA_APPWIDGET_PREVIEW, rv) }
+        }
+        val callbackIntent = Intent(context, providerClass).apply {
+            action = BreezePrefs.ACTION_WIDGET_PINNED
+            putExtra(BreezePrefs.EXTRA_WIDGET_LABEL, label)
+        }
+        val successCallback = PendingIntent.getBroadcast(
+            context,
+            if (providerClass == BreezeClockWidgetProvider::class.java) 301 else 302,
+            callbackIntent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+
+        val beforeCount = mgr.getAppWidgetIds(provider).size
+        activity.resetPinTracking()
+        val dispatched = runCatching {
+            mgr.requestPinAppWidget(provider, extras, successCallback)
+        }.getOrDefault(false)
+
+        if (!dispatched) {
+            pinHelpTarget = PendingWidgetPin(providerClass, label)
+            return
+        }
+
+        // Verify that the launcher actually presented a system confirmation popup
+        // (window loses focus / pauses) or pinned the widget, instead of silently dropping it.
+        pinRequestInFlight = true
+        scope.launch {
+            try {
+                var popupShownOrPinned = false
+                repeat(15) {
+                    delay(50L)
+                    val afterCount = mgr.getAppWidgetIds(provider).size
+                    if (activity.focusLostSincePin || activity.pausedSincePin || afterCount > beforeCount) {
+                        popupShownOrPinned = true
+                        return@repeat
+                    }
+                }
+                if (!popupShownOrPinned) {
+                    if (isAutoRetry) {
+                        Toast.makeText(
+                            context,
+                            "桌面仍拦截了添加弹窗，请确认已开启「桌面快捷方式」或长按桌面手动添加",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    } else {
+                        pinHelpTarget = PendingWidgetPin(providerClass, label)
+                    }
+                }
+            } finally {
+                pinRequestInFlight = false
+            }
+        }
+    }
+
+    LaunchedEffect(resumeTick) {
+        val pending = pendingAutoRetryPin
+        if (pending != null && resumeTick > 1) {
+            pendingAutoRetryPin = null
+            delay(280L)
+            triggerPinWidget(pending.providerClass, pending.label, isAutoRetry = true)
+        }
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -529,8 +674,9 @@ private fun BreezeStudioScreen() {
                     OutlinedButton(
                         onClick = {
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            requestPinWidget(context, BreezeClockWidgetProvider::class.java, "清风磨砂时钟")
+                            triggerPinWidget(BreezeClockWidgetProvider::class.java, "清风磨砂时钟")
                         },
+                        enabled = !pinRequestInFlight,
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.weight(1f)
                     ) {
@@ -539,8 +685,9 @@ private fun BreezeStudioScreen() {
                     OutlinedButton(
                         onClick = {
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            requestPinWidget(context, BreezeSwitcherWidgetProvider::class.java, "一键换肤胶囊")
+                            triggerPinWidget(BreezeSwitcherWidgetProvider::class.java, "一键换肤胶囊")
                         },
+                        enabled = !pinRequestInFlight,
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.weight(1f)
                     ) {
@@ -548,6 +695,89 @@ private fun BreezeStudioScreen() {
                     }
                 }
             }
+        }
+
+        // 4. Widget Pin Permission / Manual Fallback Guide Dialog (when HyperOS / launcher blocks popup)
+        pinHelpTarget?.let { target ->
+            val onXiaomi = isXiaomiDevice()
+            val dialogContainer = if (preset.isDark) Color(0xF210172A) else Color(0xFAFFFFFF)
+            AlertDialog(
+                onDismissRequest = { pinHelpTarget = null },
+                containerColor = dialogContainer,
+                titleContentColor = textMain,
+                textContentColor = textSub,
+                icon = {
+                    Icon(
+                        imageVector = Icons.Default.Widgets,
+                        contentDescription = null,
+                        tint = accentColor
+                    )
+                },
+                title = {
+                    Text(
+                        text = if (onXiaomi) "开启「桌面快捷方式」即可一键添加" else "添加「${target.label}」到桌面",
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        if (onXiaomi) {
+                            Text(
+                                text = "小米 / HyperOS 默认拦截第三方应用弹出小组件确认窗口。点击下方按钮开启「桌面快捷方式 → 始终允许」，返回后将自动弹出系统添加窗口。",
+                                fontSize = 13.5.sp,
+                                lineHeight = 20.sp,
+                                color = textMain
+                            )
+                        } else {
+                            Text(
+                                text = "当前系统桌面拦截了应用内一键添加弹窗，请开启「桌面快捷方式」权限，或按下方步骤手动添加：",
+                                fontSize = 13.5.sp,
+                                lineHeight = 20.sp,
+                                color = textMain
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(accentColor.copy(alpha = 0.10f))
+                                .border(1.dp, accentColor.copy(alpha = 0.25f), RoundedCornerShape(14.dp))
+                                .padding(12.dp)
+                        ) {
+                            Text(
+                                text = "也可手动添加：\n1. 返回手机桌面，双指捏合或长按空白处\n2. 点击「添加小部件」→ 底部「安卓小部件」\n3. 找到「清风主题」→ 选择「${target.label}」",
+                                fontSize = 12.sp,
+                                lineHeight = 18.sp,
+                                color = textSub
+                            )
+                        }
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            pendingAutoRetryPin = target
+                            pinHelpTarget = null
+                            openShortcutPermissionSettings(context)
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = accentColor),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Text(
+                            text = if (onXiaomi) "去开启权限" else "前往应用权限",
+                            color = if (preset.isDark && preset.isTech) Color(0xFF040714) else Color.White,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { pinHelpTarget = null }) {
+                        Text("稍后手动添加", color = textSub)
+                    }
+                }
+            )
         }
     }
 }
@@ -620,12 +850,53 @@ private fun MiniToggle(label: String, checked: Boolean, textColor: Color, onChan
     }
 }
 
-private fun launchLiveWallpaperPicker(context: Context) {
-    val isXiaomi = Build.MANUFACTURER.equals("Xiaomi", ignoreCase = true) ||
+private fun isXiaomiDevice(): Boolean =
+    Build.MANUFACTURER.equals("Xiaomi", ignoreCase = true) ||
         Build.BRAND.equals("Redmi", ignoreCase = true) ||
         Build.BRAND.equals("POCO", ignoreCase = true)
 
-    if (isXiaomi) {
+private fun checkMiuiShortcutPermission(context: Context): Boolean? {
+    if (!isXiaomiDevice()) return null
+    return runCatching {
+        val ops = context.getSystemService(Context.APP_OPS_SERVICE) as? AppOpsManager ?: return null
+        val method = AppOpsManager::class.java.getMethod(
+            "checkOpNoThrow",
+            Int::class.javaPrimitiveType,
+            Int::class.javaPrimitiveType,
+            String::class.java
+        )
+        // MIUI / HyperOS OP_INSTALL_SHORTCUT = 10017
+        val mode = method.invoke(ops, 10017, Process.myUid(), context.packageName) as Int
+        mode == AppOpsManager.MODE_ALLOWED
+    }.getOrNull()
+}
+
+private fun openShortcutPermissionSettings(context: Context) {
+    if (isXiaomiDevice()) {
+        val miuiIntent = Intent("miui.intent.action.APP_PERM_EDITOR").apply {
+            putExtra("extra_pkgname", context.packageName)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        if (runCatching { context.startActivity(miuiIntent) }.isSuccess) {
+            Toast.makeText(
+                context,
+                "请将「桌面快捷方式」设为「始终允许」，然后返回即可自动弹出添加窗口",
+                Toast.LENGTH_LONG
+            ).show()
+            return
+        }
+    }
+    val appSettingsIntent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+        data = Uri.fromParts("package", context.packageName, null)
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    runCatching { context.startActivity(appSettingsIntent) }.onFailure {
+        Toast.makeText(context, "请在系统设置 → 应用管理 → 清风主题 → 权限管理中开启「桌面快捷方式」", Toast.LENGTH_LONG).show()
+    }
+}
+
+private fun launchLiveWallpaperPicker(context: Context) {
+    if (isXiaomiDevice()) {
         val chooser = Intent(WallpaperManager.ACTION_LIVE_WALLPAPER_CHOOSER)
         val ok = runCatching { context.startActivity(chooser) }.isSuccess
         if (ok) {
@@ -648,17 +919,4 @@ private fun launchLiveWallpaperPicker(context: Context) {
             Toast.makeText(context, "请在手机「壁纸与个性化 → 动态壁纸」中选择「清风」", Toast.LENGTH_LONG).show()
         }
     }
-}
-
-private fun requestPinWidget(context: Context, providerClass: Class<*>, label: String) {
-    val mgr = AppWidgetManager.getInstance(context)
-    val provider = ComponentName(context, providerClass)
-    if (mgr.isRequestPinAppWidgetSupported) {
-        val ok = mgr.requestPinAppWidget(provider, null, null)
-        if (ok) {
-            Toast.makeText(context, "请在弹出的系统窗口确认添加「$label」", Toast.LENGTH_SHORT).show()
-            return
-        }
-    }
-    Toast.makeText(context, "请长按手机桌面空白处 → 添加小组件 → 搜索「清风」添加「$label」", Toast.LENGTH_LONG).show()
 }

@@ -7,6 +7,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.widget.RemoteViews
+import android.widget.Toast
 import com.breeze.theme.MainActivity
 import com.breeze.theme.R
 import com.breeze.theme.model.BreezePrefs
@@ -20,9 +21,15 @@ class BreezeClockWidgetProvider : AppWidgetProvider() {
             BreezePrefs.ACTION_NEXT_THEME -> {
                 BreezePrefs.cycleNextPreset(context)
                 updateAll(context)
+                BreezeSwitcherWidgetProvider.updateAll(context)
             }
             BreezePrefs.ACTION_THEME_CHANGED -> {
                 updateAll(context)
+            }
+            BreezePrefs.ACTION_WIDGET_PINNED -> {
+                updateAll(context)
+                val label = intent.getStringExtra(BreezePrefs.EXTRA_WIDGET_LABEL) ?: "清风磨砂时钟"
+                Toast.makeText(context, "✅ 已成功添加「$label」到桌面", Toast.LENGTH_SHORT).show()
             }
         }
     }
@@ -40,7 +47,7 @@ class BreezeClockWidgetProvider : AppWidgetProvider() {
             for (id in ids) updateSingle(context, mgr, id)
         }
 
-        private fun updateSingle(context: Context, mgr: AppWidgetManager, widgetId: Int) {
+        fun buildRemoteViews(context: Context): RemoteViews {
             val settings = BreezePrefs.load(context)
             val preset = settings.preset
             val views = RemoteViews(context.packageName, R.layout.widget_breeze_clock)
@@ -69,8 +76,11 @@ class BreezeClockWidgetProvider : AppWidgetProvider() {
             )
             views.setOnClickPendingIntent(R.id.widget_clock_root, openAppPi)
             views.setOnClickPendingIntent(R.id.widget_theme_badge, nextThemePi)
+            return views
+        }
 
-            mgr.updateAppWidget(widgetId, views)
+        private fun updateSingle(context: Context, mgr: AppWidgetManager, widgetId: Int) {
+            mgr.updateAppWidget(widgetId, buildRemoteViews(context))
         }
 
         private fun currentGreeting(): String {
@@ -100,6 +110,11 @@ class BreezeSwitcherWidgetProvider : AppWidgetProvider() {
             BreezePrefs.ACTION_THEME_CHANGED -> {
                 updateAll(context)
             }
+            BreezePrefs.ACTION_WIDGET_PINNED -> {
+                updateAll(context)
+                val label = intent.getStringExtra(BreezePrefs.EXTRA_WIDGET_LABEL) ?: "一键换肤胶囊"
+                Toast.makeText(context, "✅ 已成功添加「$label」到桌面", Toast.LENGTH_SHORT).show()
+            }
         }
     }
 
@@ -116,7 +131,7 @@ class BreezeSwitcherWidgetProvider : AppWidgetProvider() {
             for (id in ids) updateSingle(context, mgr, id)
         }
 
-        private fun updateSingle(context: Context, mgr: AppWidgetManager, widgetId: Int) {
+        fun buildRemoteViews(context: Context): RemoteViews {
             val settings = BreezePrefs.load(context)
             val preset = settings.preset
             val views = RemoteViews(context.packageName, R.layout.widget_breeze_switcher)
@@ -137,8 +152,11 @@ class BreezeSwitcherWidgetProvider : AppWidgetProvider() {
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
             )
             views.setOnClickPendingIntent(R.id.widget_switcher_root, nextPi)
+            return views
+        }
 
-            mgr.updateAppWidget(widgetId, views)
+        private fun updateSingle(context: Context, mgr: AppWidgetManager, widgetId: Int) {
+            mgr.updateAppWidget(widgetId, buildRemoteViews(context))
         }
     }
 }

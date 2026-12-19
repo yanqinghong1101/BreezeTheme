@@ -263,6 +263,8 @@ object BreezePrefs {
     private const val PREF_NAME = "breeze_theme_prefs"
     const val ACTION_THEME_CHANGED = "com.breeze.theme.ACTION_THEME_CHANGED"
     const val ACTION_NEXT_THEME = "com.breeze.theme.ACTION_NEXT_THEME"
+    const val ACTION_WIDGET_PINNED = "com.breeze.theme.ACTION_WIDGET_PINNED"
+    const val EXTRA_WIDGET_LABEL = "extra_widget_label"
 
     fun load(context: Context): BreezeSettings {
         val sp = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
