@@ -73,6 +73,7 @@ import com.breeze.theme.widget.BreezeAppDockWidgetProvider
 import com.breeze.theme.widget.BreezeClockWidgetProvider
 import com.breeze.theme.widget.BreezeSwitcherWidgetProvider
 import com.breeze.theme.widget.ThemedIconRenderer
+import com.breeze.theme.widget.ThemedShortcutManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -81,10 +82,11 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-private data class PendingWidgetPin(
-    val providerClass: Class<*>,
-    val label: String
-)
+private sealed class PinHelpRequest {
+    abstract val label: String
+    data class Widget(val providerClass: Class<*>, override val label: String) : PinHelpRequest()
+    data class SingleShortcut(val app: LaunchableApp, override val label: String = app.label) : PinHelpRequest()
+}
 
 class MainActivity : ComponentActivity() {
     companion object {
@@ -228,14 +230,16 @@ private fun BreezeStudioScreen(
     var panelCollapsed by remember { mutableStateOf(false) }
     var previewViewRef by remember { mutableStateOf<BreezeLivePreviewView?>(null) }
     var clockPopTrigger by remember { mutableStateOf(false) }
-    var pinHelpTarget by remember { mutableStateOf<PendingWidgetPin?>(null) }
-    var pendingAutoRetryPin by remember { mutableStateOf<PendingWidgetPin?>(null) }
+    var pinHelpTarget by remember { mutableStateOf<PinHelpRequest?>(null) }
+    var pendingAutoRetryPin by remember { mutableStateOf<PinHelpRequest?>(null) }
     var pinRequestInFlight by remember { mutableStateOf(false) }
     var showAppDockStudio by remember { mutableStateOf(false) }
     var selectedDockApps by remember { mutableStateOf<List<LaunchableApp>>(emptyList()) }
+    var pinnedShortcutPkgs by remember { mutableStateOf<Set<String>>(emptySet()) }
 
     LaunchedEffect(Unit) {
         selectedDockApps = withContext(Dispatchers.IO) { AppDockPrefs.loadSelectedApps(context) }
+        pinnedShortcutPkgs = withContext(Dispatchers.IO) { ThemedShortcutManager.getPinnedPackages(context) }
     }
     LaunchedEffect(openAppDockSignal) {
         if (openAppDockSignal > 0) {
@@ -299,6 +303,7 @@ private fun BreezeStudioScreen(
         BreezeSwitcherWidgetProvider.updateAll(context)
         scope.launch(Dispatchers.Default) {
             BreezeAppDockWidgetProvider.updateAll(context)
+            ThemedShortcutManager.refreshAllPinnedShortcuts(context)
         }
         if (triggerShockwave) {
             previewViewRef?.fireCenterShockwave()
@@ -319,18 +324,16 @@ private fun BreezeStudioScreen(
         val provider = ComponentName(context, providerClass)
 
         if (!mgr.isRequestPinAppWidgetSupported) {
-            pinHelpTarget = PendingWidgetPin(providerClass, label)
+            pinHelpTarget = PinHelpRequest.Widget(providerClass, label)
             return
         }
 
-        // On Xiaomi HyperOS / MIUI, OP_INSTALL_SHORTCUT (10017) defaults to ignore and
-        // causes com.miui.home to silently drop CONFIRM_PIN_APPWIDGET without showing any dialog.
         val miuiAllowed = checkMiuiShortcutPermission(context)
         if (miuiAllowed == false) {
             if (isAutoRetry) {
                 Toast.makeText(context, "未开启「桌面快捷方式」权限，可在桌面长按空白处手动添加", Toast.LENGTH_LONG).show()
             } else {
-                pinHelpTarget = PendingWidgetPin(providerClass, label)
+                pinHelpTarget = PinHelpRequest.Widget(providerClass, label)
             }
             return
         }
@@ -367,12 +370,10 @@ private fun BreezeStudioScreen(
         }.getOrDefault(false)
 
         if (!dispatched) {
-            pinHelpTarget = PendingWidgetPin(providerClass, label)
+            pinHelpTarget = PinHelpRequest.Widget(providerClass, label)
             return
         }
 
-        // Verify that the launcher actually presented a system confirmation popup
-        // (window loses focus / pauses) or pinned the widget, instead of silently dropping it.
         pinRequestInFlight = true
         scope.launch {
             try {
@@ -393,7 +394,79 @@ private fun BreezeStudioScreen(
                             Toast.LENGTH_LONG
                         ).show()
                     } else {
-                        pinHelpTarget = PendingWidgetPin(providerClass, label)
+                        pinHelpTarget = PinHelpRequest.Widget(providerClass, label)
+                    }
+                }
+            } finally {
+                pinRequestInFlight = false
+            }
+        }
+    }
+
+    fun triggerPinSingleShortcut(app: LaunchableApp, isAutoRetry: Boolean = false) {
+        if (pinRequestInFlight) return
+
+        // If already pinned on home screen, immediately refresh its icon to current theme!
+        if (pinnedShortcutPkgs.contains(app.packageName)) {
+            scope.launch(Dispatchers.Default) {
+                ThemedShortcutManager.refreshSingleShortcut(context, app, preset)
+                withContext(Dispatchers.Main) {
+                    Toast.makeText(context, "✅ 已将桌面上的「${app.label}」刷新为「${preset.title}」样式", Toast.LENGTH_SHORT).show()
+                }
+            }
+            return
+        }
+
+        if (!ThemedShortcutManager.isPinShortcutSupported(context)) {
+            Toast.makeText(context, "当前系统桌面不支持创建 1×1 快捷图标，请使用「联动应用岛」微件", Toast.LENGTH_LONG).show()
+            return
+        }
+
+        val miuiAllowed = checkMiuiShortcutPermission(context)
+        if (miuiAllowed == false) {
+            if (isAutoRetry) {
+                Toast.makeText(context, "未开启「桌面快捷方式」权限，请先开启后再试", Toast.LENGTH_LONG).show()
+            } else {
+                pinHelpTarget = PinHelpRequest.SingleShortcut(app)
+            }
+            return
+        }
+
+        val beforePinned = ThemedShortcutManager.getPinnedPackages(context)
+        activity.resetPinTracking()
+        val dispatched = ThemedShortcutManager.requestPinSingleApp(context, app, preset)
+        if (!dispatched) {
+            pinHelpTarget = PinHelpRequest.SingleShortcut(app)
+            return
+        }
+
+        pinRequestInFlight = true
+        scope.launch {
+            try {
+                var succeededOrPopup = false
+                repeat(16) {
+                    delay(50L)
+                    val nowPinned = ThemedShortcutManager.getPinnedPackages(context)
+                    if (nowPinned.contains(app.packageName) || nowPinned.size > beforePinned.size) {
+                        pinnedShortcutPkgs = nowPinned
+                        succeededOrPopup = true
+                        return@repeat
+                    }
+                    if (activity.focusLostSincePin || activity.pausedSincePin) {
+                        succeededOrPopup = true
+                        return@repeat
+                    }
+                }
+                pinnedShortcutPkgs = withContext(Dispatchers.IO) { ThemedShortcutManager.getPinnedPackages(context) }
+                if (!succeededOrPopup) {
+                    if (isAutoRetry) {
+                        Toast.makeText(
+                            context,
+                            "桌面仍拦截了快捷图标创建，请确认已开启「桌面快捷方式 → 始终允许」",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    } else {
+                        pinHelpTarget = PinHelpRequest.SingleShortcut(app)
                     }
                 }
             } finally {
@@ -403,11 +476,15 @@ private fun BreezeStudioScreen(
     }
 
     LaunchedEffect(resumeTick) {
+        pinnedShortcutPkgs = withContext(Dispatchers.IO) { ThemedShortcutManager.getPinnedPackages(context) }
         val pending = pendingAutoRetryPin
         if (pending != null && resumeTick > 1) {
             pendingAutoRetryPin = null
             delay(280L)
-            triggerPinWidget(pending.providerClass, pending.label, isAutoRetry = true)
+            when (pending) {
+                is PinHelpRequest.Widget -> triggerPinWidget(pending.providerClass, pending.label, isAutoRetry = true)
+                is PinHelpRequest.SingleShortcut -> triggerPinSingleShortcut(pending.app, isAutoRetry = true)
+            }
         }
     }
 
@@ -805,13 +882,13 @@ private fun BreezeStudioScreen(
                             Icon(Icons.Default.Apps, null, tint = accentColor, modifier = Modifier.size(18.dp))
                             Column {
                                 Text(
-                                    "主题联动应用岛（无角标动态换图标）",
+                                    "主题动态图标工坊（应用岛 · 1×1 单图标）",
                                     color = textMain,
                                     fontSize = 12.5.sp,
                                     fontWeight = FontWeight.Bold
                                 )
                                 Text(
-                                    "已选 ${selectedDockApps.size}/${AppDockPrefs.MAX_DOCK_APPS} 款常用应用 · 随换肤自动变身${if (preset.isCute) "萌宠耳朵" else if (preset.isTech) "赛博霓虹" else "磨砂玻璃"}",
+                                    "应用岛 ${selectedDockApps.size}/${AppDockPrefs.MAX_DOCK_APPS} · 单图标已放桌面 ${pinnedShortcutPkgs.size} 个 · 换肤自动变身",
                                     color = textSub,
                                     fontSize = 10.5.sp,
                                     maxLines = 1,
@@ -825,7 +902,7 @@ private fun BreezeStudioScreen(
             }
         }
 
-        // 3.5. Theme-Synced App Island Customizer & Live Preview Studio Dialog
+        // 3.5. Theme-Synced Icon Studio Dialog (Option 1: Zero-badge App Island + Option 2: 1x1 Dynamic Shortcuts)
         if (showAppDockStudio) {
             AppIslandCustomizerDialog(
                 preset = preset,
@@ -834,6 +911,8 @@ private fun BreezeStudioScreen(
                 textMain = textMain,
                 textSub = textSub,
                 selectedApps = selectedDockApps,
+                pinnedShortcutPkgs = pinnedShortcutPkgs,
+                pinBusy = pinRequestInFlight,
                 onCycleTheme = { cycleNextTheme() },
                 onUpdateSelection = { updatedList ->
                     selectedDockApps = updatedList
@@ -842,17 +921,35 @@ private fun BreezeStudioScreen(
                         BreezeAppDockWidgetProvider.updateAll(context)
                     }
                 },
-                onPinToHome = {
+                onPinAppIsland = {
                     showAppDockStudio = false
                     triggerPinWidget(BreezeAppDockWidgetProvider::class.java, "主题联动应用岛")
+                },
+                onPinSingleShortcut = { app ->
+                    triggerPinSingleShortcut(app)
+                },
+                onRefreshAllShortcuts = {
+                    scope.launch(Dispatchers.Default) {
+                        val count = ThemedShortcutManager.refreshAllPinnedShortcuts(context)
+                        val latest = ThemedShortcutManager.getPinnedPackages(context)
+                        withContext(Dispatchers.Main) {
+                            pinnedShortcutPkgs = latest
+                            Toast.makeText(
+                                context,
+                                if (count > 0) "✅ 已同步刷新桌面上 $count 个单图标为「${preset.title}」" else "桌面暂无已固定的 1×1 主题单图标",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    }
                 },
                 onDismiss = { showAppDockStudio = false }
             )
         }
 
-        // 4. Widget Pin Permission / Manual Fallback Guide Dialog (when HyperOS / launcher blocks popup)
+        // 4. Widget / Shortcut Pin Permission Guide Dialog (when HyperOS / launcher blocks popup)
         pinHelpTarget?.let { target ->
             val onXiaomi = isXiaomiDevice()
+            val isSingleShortcut = target is PinHelpRequest.SingleShortcut
             val dialogContainer = if (preset.isDark) Color(0xF210172A) else Color(0xFAFFFFFF)
             AlertDialog(
                 onDismissRequest = { pinHelpTarget = null },
@@ -877,33 +974,39 @@ private fun BreezeStudioScreen(
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         if (onXiaomi) {
                             Text(
-                                text = "小米 / HyperOS 默认拦截第三方应用弹出小组件确认窗口。点击下方按钮开启「桌面快捷方式 → 始终允许」，返回后将自动弹出系统添加窗口。",
+                                text = if (isSingleShortcut) {
+                                    "小米 / HyperOS 默认拦截第三方应用创建桌面图标。点击下方按钮开启「桌面快捷方式 → 始终允许」，返回后将自动把「${target.label}」放到桌面。"
+                                } else {
+                                    "小米 / HyperOS 默认拦截第三方应用弹出小组件确认窗口。点击下方按钮开启「桌面快捷方式 → 始终允许」，返回后将自动弹出系统添加窗口。"
+                                },
                                 fontSize = 13.5.sp,
                                 lineHeight = 20.sp,
                                 color = textMain
                             )
                         } else {
                             Text(
-                                text = "当前系统桌面拦截了应用内一键添加弹窗，请开启「桌面快捷方式」权限，或按下方步骤手动添加：",
+                                text = "当前系统桌面拦截了应用内一键添加弹窗，请开启「桌面快捷方式」权限后重试。",
                                 fontSize = 13.5.sp,
                                 lineHeight = 20.sp,
                                 color = textMain
                             )
                         }
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(accentColor.copy(alpha = 0.10f))
-                                .border(1.dp, accentColor.copy(alpha = 0.25f), RoundedCornerShape(14.dp))
-                                .padding(12.dp)
-                        ) {
-                            Text(
-                                text = "也可手动添加：\n1. 返回手机桌面，双指捏合或长按空白处\n2. 点击「添加小部件」→ 底部「安卓小部件」\n3. 找到「清风主题」→ 选择「${target.label}」",
-                                fontSize = 12.sp,
-                                lineHeight = 18.sp,
-                                color = textSub
-                            )
+                        if (!isSingleShortcut) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(accentColor.copy(alpha = 0.10f))
+                                    .border(1.dp, accentColor.copy(alpha = 0.25f), RoundedCornerShape(14.dp))
+                                    .padding(12.dp)
+                            ) {
+                                Text(
+                                    text = "也可手动添加：\n1. 返回手机桌面，双指捏合或长按空白处\n2. 点击「添加小部件」→ 底部「安卓小部件」\n3. 找到「清风主题」→ 选择「${target.label}」",
+                                    fontSize = 12.sp,
+                                    lineHeight = 18.sp,
+                                    color = textSub
+                                )
+                            }
                         }
                     }
                 },
@@ -927,7 +1030,7 @@ private fun BreezeStudioScreen(
                 },
                 dismissButton = {
                     TextButton(onClick = { pinHelpTarget = null }) {
-                        Text("稍后手动添加", color = textSub)
+                        Text("取消", color = textSub)
                     }
                 }
             )
@@ -943,13 +1046,18 @@ private fun AppIslandCustomizerDialog(
     textMain: Color,
     textSub: Color,
     selectedApps: List<LaunchableApp>,
+    pinnedShortcutPkgs: Set<String>,
+    pinBusy: Boolean,
     onCycleTheme: () -> Unit,
     onUpdateSelection: (List<LaunchableApp>) -> Unit,
-    onPinToHome: () -> Unit,
+    onPinAppIsland: () -> Unit,
+    onPinSingleShortcut: (LaunchableApp) -> Unit,
+    onRefreshAllShortcuts: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
+    var activeTab by remember { mutableIntStateOf(0) } // 0 = App Island Widget, 1 = 1x1 Single Shortcuts
     var allApps by remember { mutableStateOf<List<LaunchableApp>>(emptyList()) }
     var searchQuery by remember { mutableStateOf("") }
     var loading by remember { mutableStateOf(true) }
@@ -960,16 +1068,21 @@ private fun AppIslandCustomizerDialog(
     }
 
     val selectedPkgSet = remember(selectedApps) { selectedApps.map { it.packageName }.toSet() }
-    val filteredApps = remember(allApps, searchQuery, selectedPkgSet) {
+    val filteredApps = remember(allApps, searchQuery, selectedPkgSet, pinnedShortcutPkgs, activeTab) {
         val q = searchQuery.trim().lowercase()
         val base = if (q.isEmpty()) allApps else allApps.filter {
             it.label.lowercase().contains(q) || it.packageName.lowercase().contains(q)
         }
-        base.sortedByDescending { selectedPkgSet.contains(it.packageName) }
+        if (activeTab == 0) {
+            base.sortedByDescending { selectedPkgSet.contains(it.packageName) }
+        } else {
+            base.sortedByDescending { pinnedShortcutPkgs.contains(it.packageName) }
+        }
     }
 
     val dialogBg = if (preset.isDark) Color(0xF50B1222) else Color(0xFCFFFFFF)
     val previewCardBg = if (preset.isDark) Color(0xC20F1B33) else Color(0xE8F8FAFC)
+    val activeBtnTextColor = if (preset.isDark && preset.isTech) Color(0xFF040714) else Color.White
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -978,7 +1091,7 @@ private fun AppIslandCustomizerDialog(
         Column(
             modifier = Modifier
                 .fillMaxWidth(0.93f)
-                .fillMaxHeight(0.86f)
+                .fillMaxHeight(0.88f)
                 .clip(RoundedCornerShape(28.dp))
                 .background(dialogBg)
                 .border(
@@ -997,13 +1110,13 @@ private fun AppIslandCustomizerDialog(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        "✨ 主题联动应用岛",
+                        "✨ 主题动态图标工坊",
                         color = textMain,
                         fontSize = 17.sp,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        "保留原应用标志 · 实时套用「${preset.emoji} ${preset.title}」风格",
+                        "保留原应用特征 · 实时套用「${preset.emoji} ${preset.title}」",
                         color = textSub,
                         fontSize = 11.5.sp
                     )
@@ -1018,82 +1131,164 @@ private fun AppIslandCustomizerDialog(
                 }
             }
 
-            // Live 4x2 Frosted Widget Preview
-            Column(
+            // 2-Mode Segmented Switcher: Option 1 (App Island) vs Option 2 (1x1 Single Icons)
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(previewCardBg)
-                    .border(1.dp, accentColor.copy(alpha = 0.30f), RoundedCornerShape(20.dp))
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                    .clip(RoundedCornerShape(15.dp))
+                    .background(accentColor.copy(alpha = 0.10f))
+                    .padding(3.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        "${preset.emoji} ${preset.title} · 桌面效果实时预览",
-                        color = accentColor,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        "${selectedApps.size}/${AppDockPrefs.MAX_DOCK_APPS}",
-                        color = textSub,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Medium
-                    )
-                }
-
-                if (selectedApps.isEmpty()) {
-                    Text(
-                        "请在下方选择 1~8 款常用应用，即可预览主题图标效果",
-                        color = textSub,
-                        fontSize = 12.sp,
-                        modifier = Modifier.padding(vertical = 18.dp).align(Alignment.CenterHorizontally)
-                    )
-                } else {
-                    val rows = selectedApps.chunked(4)
-                    rows.forEach { rowApps ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceEvenly
-                        ) {
-                            rowApps.forEach { app ->
-                                Column(
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .clickable {
-                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            onUpdateSelection(selectedApps.filterNot { it.packageName == app.packageName })
-                                        }
-                                        .padding(vertical = 3.dp, horizontal = 2.dp)
-                                ) {
-                                    ThemedAppIconImage(
-                                        packageName = app.packageName,
-                                        preset = preset,
-                                        sizeDp = 50
-                                    )
-                                    Spacer(Modifier.height(2.dp))
-                                    Text(
-                                        app.label,
-                                        color = textMain,
-                                        fontSize = 10.sp,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        textAlign = TextAlign.Center
-                                    )
-                                }
+                listOf("🧊 联动应用岛(无角标)", "🎯 1×1 单图标(自由摆)").forEachIndexed { idx, title ->
+                    val selected = activeTab == idx
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (selected) accentColor else Color.Transparent)
+                            .clickable {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                activeTab = idx
                             }
-                            repeat(4 - rowApps.size) {
-                                Spacer(Modifier.weight(1f))
+                            .padding(vertical = 8.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = title,
+                            color = if (selected) activeBtnTextColor else textMain,
+                            fontSize = 12.sp,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+
+            // Top Preview Card (adapts cleanly to Option 1 vs Option 2)
+            if (activeTab == 0) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(previewCardBg)
+                        .border(1.dp, accentColor.copy(alpha = 0.30f), RoundedCornerShape(20.dp))
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            "${preset.emoji} ${preset.title} · 4×2 桌面效果预览",
+                            color = accentColor,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            "${selectedApps.size}/${AppDockPrefs.MAX_DOCK_APPS}",
+                            color = textSub,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+
+                    if (selectedApps.isEmpty()) {
+                        Text(
+                            "请在下方选择 1~8 款常用应用，即可预览主题图标效果",
+                            color = textSub,
+                            fontSize = 12.sp,
+                            modifier = Modifier.padding(vertical = 18.dp).align(Alignment.CenterHorizontally)
+                        )
+                    } else {
+                        val rows = selectedApps.chunked(4)
+                        rows.forEach { rowApps ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceEvenly
+                            ) {
+                                rowApps.forEach { app ->
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .clickable {
+                                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                onUpdateSelection(selectedApps.filterNot { it.packageName == app.packageName })
+                                            }
+                                            .padding(vertical = 3.dp, horizontal = 2.dp)
+                                    ) {
+                                        ThemedAppIconImage(
+                                            packageName = app.packageName,
+                                            preset = preset,
+                                            sizeDp = 48
+                                        )
+                                        Spacer(Modifier.height(2.dp))
+                                        Text(
+                                            app.label,
+                                            color = textMain,
+                                            fontSize = 10.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            textAlign = TextAlign.Center
+                                        )
+                                    }
+                                }
+                                repeat(4 - rowApps.size) {
+                                    Spacer(Modifier.weight(1f))
+                                }
                             }
                         }
                     }
+                }
+            } else {
+                // Option 2 Header Banner: 1x1 Single Pinned Shortcuts
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(previewCardBg)
+                        .border(1.dp, accentColor.copy(alpha = 0.30f), RoundedCornerShape(18.dp))
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            "已单独固定到桌面：${pinnedShortcutPkgs.size} 个应用",
+                            color = accentColor,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        if (pinnedShortcutPkgs.isNotEmpty()) {
+                            Text(
+                                "立即全部同步 ↻",
+                                color = secondaryAccent,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(secondaryAccent.copy(alpha = 0.14f))
+                                    .clickable {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onRefreshAllShortcuts()
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
+                    Text(
+                        "点击下方任意应用右侧的「+ 放桌面」，即可生成单独 1×1 图标自由拖动摆放；切换主题时会自动通过系统接口同步变身。",
+                        color = textSub,
+                        fontSize = 11.sp,
+                        lineHeight = 16.sp
+                    )
                 }
             }
 
@@ -1134,29 +1329,37 @@ private fun AppIslandCustomizerDialog(
                         modifier = Modifier.fillMaxSize()
                     ) {
                         items(filteredApps, key = { it.packageName }) { app ->
-                            val isSelected = selectedPkgSet.contains(app.packageName)
+                            val isHighlighted = if (activeTab == 0) {
+                                selectedPkgSet.contains(app.packageName)
+                            } else {
+                                pinnedShortcutPkgs.contains(app.packageName)
+                            }
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(14.dp))
-                                    .background(if (isSelected) accentColor.copy(alpha = 0.14f) else Color.Transparent)
+                                    .background(if (isHighlighted) accentColor.copy(alpha = 0.14f) else Color.Transparent)
                                     .border(
-                                        width = if (isSelected) 1.dp else 0.5.dp,
-                                        color = if (isSelected) accentColor.copy(alpha = 0.45f) else textSub.copy(alpha = 0.16f),
+                                        width = if (isHighlighted) 1.dp else 0.5.dp,
+                                        color = if (isHighlighted) accentColor.copy(alpha = 0.45f) else textSub.copy(alpha = 0.16f),
                                         shape = RoundedCornerShape(14.dp)
                                     )
-                                    .clickable {
+                                    .clickable(enabled = activeTab == 0 || !pinBusy) {
                                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        if (isSelected) {
-                                            onUpdateSelection(selectedApps.filterNot { it.packageName == app.packageName })
-                                        } else if (selectedApps.size >= AppDockPrefs.MAX_DOCK_APPS) {
-                                            Toast.makeText(
-                                                context,
-                                                "应用岛最多选 ${AppDockPrefs.MAX_DOCK_APPS} 款应用，请先点掉一个再替换",
-                                                Toast.LENGTH_SHORT
-                                            ).show()
+                                        if (activeTab == 0) {
+                                            if (isHighlighted) {
+                                                onUpdateSelection(selectedApps.filterNot { it.packageName == app.packageName })
+                                            } else if (selectedApps.size >= AppDockPrefs.MAX_DOCK_APPS) {
+                                                Toast.makeText(
+                                                    context,
+                                                    "应用岛最多选 ${AppDockPrefs.MAX_DOCK_APPS} 款应用，请先点掉一个再替换",
+                                                    Toast.LENGTH_SHORT
+                                                ).show()
+                                            } else {
+                                                onUpdateSelection(selectedApps + app)
+                                            }
                                         } else {
-                                            onUpdateSelection(selectedApps + app)
+                                            onPinSingleShortcut(app)
                                         }
                                     }
                                     .padding(horizontal = 10.dp, vertical = 7.dp),
@@ -1166,31 +1369,47 @@ private fun AppIslandCustomizerDialog(
                                 ThemedAppIconImage(
                                     packageName = app.packageName,
                                     preset = preset,
-                                    sizeDp = 40
+                                    sizeDp = 42
                                 )
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         app.label,
                                         color = textMain,
                                         fontSize = 13.5.sp,
-                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                        fontWeight = if (isHighlighted) FontWeight.Bold else FontWeight.Medium,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
-                                        app.packageName,
-                                        color = textSub.copy(alpha = 0.72f),
+                                        if (activeTab == 1 && isHighlighted) "已固定到桌面 · 随主题自动同步" else app.packageName,
+                                        color = if (activeTab == 1 && isHighlighted) accentColor else textSub.copy(alpha = 0.72f),
                                         fontSize = 10.sp,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 }
-                                Icon(
-                                    imageVector = if (isSelected) Icons.Default.CheckCircle else Icons.Default.AddCircleOutline,
-                                    contentDescription = null,
-                                    tint = if (isSelected) accentColor else textSub.copy(alpha = 0.5f),
-                                    modifier = Modifier.size(22.dp)
-                                )
+                                if (activeTab == 0) {
+                                    Icon(
+                                        imageVector = if (isHighlighted) Icons.Default.CheckCircle else Icons.Default.AddCircleOutline,
+                                        contentDescription = null,
+                                        tint = if (isHighlighted) accentColor else textSub.copy(alpha = 0.5f),
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                } else {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(if (isHighlighted) accentColor.copy(alpha = 0.18f) else accentColor)
+                                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                                    ) {
+                                        Text(
+                                            text = if (isHighlighted) "刷新 ↻" else "+ 放桌面",
+                                            color = if (isHighlighted) accentColor else activeBtnTextColor,
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -1198,35 +1417,57 @@ private fun AppIslandCustomizerDialog(
             }
 
             // Bottom Action Row
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                OutlinedButton(
-                    onClick = onDismiss,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.weight(0.36f)
+            if (activeTab == 0) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Text("完成", color = textMain, fontSize = 13.sp)
+                    OutlinedButton(
+                        onClick = onDismiss,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.weight(0.36f)
+                    ) {
+                        Text("完成", color = textMain, fontSize = 13.sp)
+                    }
+                    Button(
+                        onClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            onPinAppIsland()
+                        },
+                        enabled = selectedApps.isNotEmpty(),
+                        colors = ButtonDefaults.buttonColors(containerColor = accentColor),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.weight(0.64f)
+                    ) {
+                        Icon(Icons.Default.Widgets, null, Modifier.size(17.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            "添加应用岛（无角标）",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp,
+                            color = activeBtnTextColor
+                        )
+                    }
                 }
-                Button(
-                    onClick = {
-                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                        onPinToHome()
-                    },
-                    enabled = selectedApps.isNotEmpty(),
-                    colors = ButtonDefaults.buttonColors(containerColor = accentColor),
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.weight(0.64f)
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(Icons.Default.AddToHomeScreen, null, Modifier.size(17.dp))
-                    Spacer(Modifier.width(6.dp))
                     Text(
-                        "添加到桌面（无角标）",
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 13.sp,
-                        color = if (preset.isDark && preset.isTech) Color(0xFF040714) else Color.White
+                        text = "提示：若系统给单图标加了小角标，属 Android 安全机制，可换左侧「联动应用岛」体验零角标。",
+                        color = textSub,
+                        fontSize = 10.5.sp,
+                        lineHeight = 14.sp,
+                        modifier = Modifier.weight(1f)
                     )
+                    OutlinedButton(
+                        onClick = onDismiss,
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Text("完成", color = textMain, fontSize = 12.5.sp)
+                    }
                 }
             }
         }

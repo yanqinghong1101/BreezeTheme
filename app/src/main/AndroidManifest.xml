@@ -38,6 +38,27 @@
             </intent-filter>
         </activity>
 
+        <!-- Zero-flicker trampoline for 1x1 dynamically themed pinned app shortcuts -->
+        <activity
+            android:name=".widget.ThemedAppLauncherActivity"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:noHistory="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            <intent-filter>
+                <action android:name="com.breeze.theme.ACTION_LAUNCH_THEMED_APP" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+
+        <receiver
+            android:name=".widget.ThemedShortcutPinnedReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.breeze.theme.ACTION_SHORTCUT_PINNED" />
+            </intent-filter>
+        </receiver>
+
         <!-- 120Hz Interactive Fresh Live Wallpaper Service -->
         <service
             android:name=".wallpaper.BreezeLiveWallpaperService"

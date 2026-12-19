@@ -25,6 +25,7 @@ class BreezeClockWidgetProvider : AppWidgetProvider() {
                 updateAll(context)
                 BreezeSwitcherWidgetProvider.updateAll(context)
                 BreezeAppDockWidgetProvider.updateAll(context)
+                ThemedShortcutManager.refreshAllPinnedShortcuts(context)
             }
             BreezePrefs.ACTION_THEME_CHANGED -> {
                 updateAll(context)
@@ -110,6 +111,7 @@ class BreezeSwitcherWidgetProvider : AppWidgetProvider() {
                 updateAll(context)
                 BreezeClockWidgetProvider.updateAll(context)
                 BreezeAppDockWidgetProvider.updateAll(context)
+                ThemedShortcutManager.refreshAllPinnedShortcuts(context)
             }
             BreezePrefs.ACTION_THEME_CHANGED -> {
                 updateAll(context)
@@ -175,6 +177,7 @@ class BreezeAppDockWidgetProvider : AppWidgetProvider() {
                 updateAll(context)
                 BreezeClockWidgetProvider.updateAll(context)
                 BreezeSwitcherWidgetProvider.updateAll(context)
+                ThemedShortcutManager.refreshAllPinnedShortcuts(context)
             }
             BreezePrefs.ACTION_THEME_CHANGED -> {
                 updateAll(context)
