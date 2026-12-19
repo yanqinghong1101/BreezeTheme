@@ -4,5 +4,6 @@
     <string name="wallpaper_label">清风 · 交互动态主题壁纸</string>
     <string name="wallpaper_description">清新治愈与未来科技流体光影壁纸，支持 120Hz 触控水波、神经光束、陀螺仪 3D 视差与桌面联动，0 广告全离线。</string>
     <string name="widget_clock_desc">磨砂玻璃灵动时钟与问候卡片，配色与当前动态主题实时同步</string>
-    <string name="widget_switcher_desc">桌面一键换肤胶囊，轻点即可无缝轮换 10 套清新与科技动态主题</string>
+    <string name="widget_switcher_desc">桌面一键换肤胶囊，轻点即可无缝轮换 15 套清新、萌宠与科技动态主题</string>
+    <string name="widget_app_dock_desc">无角标主题联动应用岛：保留原应用特征并自动戴上萌宠耳朵/赛博霓虹/磨砂玻璃框，随换肤实时同步变身</string>
 </resources>
