@@ -99,7 +99,7 @@ class BreezeLiveWallpaperService : WallpaperService() {
 
         override fun onSensorChanged(event: SensorEvent?) {
             if (event?.sensor?.type == Sensor.TYPE_ACCELEROMETER) {
-                renderer.setTilt(event.values[0], event.values[1])
+                renderer.setTilt(event.values[0], event.values[1], event.values.getOrElse(2) { 0f })
             }
         }
 
@@ -109,7 +109,7 @@ class BreezeLiveWallpaperService : WallpaperService() {
             lastFrameNanos = System.nanoTime()
             Choreographer.getInstance().removeFrameCallback(this)
             Choreographer.getInstance().postFrameCallback(this)
-            if (renderer.settings.enableGyroParallax && accelSensor != null) {
+            if ((renderer.settings.enableGyroParallax || renderer.settings.enableAmbientMagic) && accelSensor != null) {
                 sensorManager?.registerListener(this, accelSensor, SensorManager.SENSOR_DELAY_GAME)
             }
         }

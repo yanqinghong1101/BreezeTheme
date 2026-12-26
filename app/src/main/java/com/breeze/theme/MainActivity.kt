@@ -18,6 +18,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Process
 import android.provider.Settings
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.widget.Toast
@@ -54,9 +55,12 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.breeze.theme.model.*
 import com.breeze.theme.wallpaper.BreezeLiveWallpaperService
 import com.breeze.theme.wallpaper.BreezeSceneRenderer
@@ -67,6 +71,7 @@ import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.random.Random
 
 private data class PendingWidgetPin(
     val providerClass: Class<*>,
@@ -123,7 +128,18 @@ class MainActivity : ComponentActivity() {
 private class BreezeLivePreviewView(context: Context, initialSettings: BreezeSettings) :
     View(context), SensorEventListener {
 
-    private val renderer = BreezeSceneRenderer(initialSettings)
+    private val renderer = BreezeSceneRenderer(initialSettings).apply {
+        onHapticCue = { cue ->
+            val feedback = when (cue) {
+                BreezeSceneRenderer.HapticCue.VORTEX_RELEASE,
+                BreezeSceneRenderer.HapticCue.DOUBLE_TAP_PULSE,
+                BreezeSceneRenderer.HapticCue.SHAKE_SHOWER -> HapticFeedbackConstants.LONG_PRESS
+                BreezeSceneRenderer.HapticCue.VORTEX_READY,
+                BreezeSceneRenderer.HapticCue.MASCOT_PET -> HapticFeedbackConstants.CLOCK_TICK
+            }
+            performHapticFeedback(feedback)
+        }
+    }
     private var lastFrameNanos = 0L
     private val sensorManager = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
     private val accel = sensorManager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
@@ -134,7 +150,13 @@ private class BreezeLivePreviewView(context: Context, initialSettings: BreezeSet
 
     fun fireCenterShockwave() {
         if (width > 0 && height > 0) {
-            renderer.triggerPulseAt(width * 0.5f, height * 0.38f, superPulse = true)
+            renderer.triggerPulseAt(width * 0.5f, height * 0.40f, superPulse = true)
+        }
+    }
+
+    fun fireCelestialShower() {
+        if (width > 0 && height > 0) {
+            renderer.triggerCelestialShower()
         }
     }
 
@@ -168,7 +190,11 @@ private class BreezeLivePreviewView(context: Context, initialSettings: BreezeSet
 
     override fun onSensorChanged(event: SensorEvent?) {
         if (event?.sensor?.type == Sensor.TYPE_ACCELEROMETER) {
-            renderer.setTilt(event.values[0], event.values[1])
+            renderer.setTilt(
+                event.values[0],
+                event.values[1],
+                event.values.getOrElse(2) { 0f }
+            )
         }
     }
 
@@ -201,28 +227,46 @@ private fun BreezeStudioScreen(
     var pinHelpTarget by remember { mutableStateOf<PendingWidgetPin?>(null) }
     var pendingAutoRetryPin by remember { mutableStateOf<PendingWidgetPin?>(null) }
     var pinRequestInFlight by remember { mutableStateOf(false) }
+    var showFontStudio by remember { mutableStateOf(false) }
 
     val preset = settings.preset
+    val effectiveFontStyle = remember(settings.fontStyle, preset) {
+        BreezeFontEngine.resolveEffectiveStyle(settings.fontStyle, preset)
+    }
+    val activeFontFamily = remember(effectiveFontStyle, preset) {
+        BreezeFontEngine.getComposeFontFamily(settings.fontStyle, preset)
+    }
+    val activeTypography = remember(activeFontFamily) {
+        BreezeFontEngine.buildTypography(activeFontFamily)
+    }
 
-    // Smooth color morphing across all 10 Fresh & Tech themes!
+    // Smooth color morphing across all 20 Fresh, Cute, Dreamy Fantasy & Tech themes!
     val accentColor by animateColorAsState(Color(preset.accentColor), tween(420), label = "accent")
     val secondaryAccent by animateColorAsState(Color(preset.secondaryAccent), tween(420), label = "secAccent")
     val glassBg by animateColorAsState(
-        if (preset.isDark) Color(0xC60A1022) else Color(0xDAFFFFFF),
+        if (preset.isDark) Color(0xC8091022) else Color(0xDCFFFFFF),
         tween(420),
         label = "glassBg"
     )
     val glassStroke by animateColorAsState(
-        if (preset.isTech) Color(preset.accentColor).copy(alpha = 0.55f)
-        else if (preset.isDark) Color(0x557DD3FC) else Color(0xEEFFFFFF),
+        when {
+            preset.isTech || preset.isFantasy -> Color(preset.accentColor).copy(alpha = 0.55f)
+            preset.isDark -> Color(0x557DD3FC)
+            else -> Color(0xEEFFFFFF)
+        },
         tween(420),
         label = "glassStroke"
     )
     val textMain by animateColorAsState(Color(preset.textPrimary), tween(420), label = "textMain")
     val textSub by animateColorAsState(Color(preset.textSecondary), tween(420), label = "textSub")
+    val primaryBtnTextColor = if (preset.isDark && (preset.isTech || preset.id == "sky_lantern" || preset.id == "aurora_prism" || preset.id == "jelly_abyss")) {
+        Color(0xFF040714)
+    } else {
+        Color.White
+    }
 
     val clockScale by animateFloatAsState(
-        targetValue = if (clockPopTrigger) 1.045f else 1.0f,
+        targetValue = if (clockPopTrigger) 1.042f else 1.0f,
         animationSpec = spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessMedium),
         label = "clockPop"
     )
@@ -269,6 +313,34 @@ private fun BreezeStudioScreen(
         applySettings(settings.copy(preset = next, particleStyle = next.defaultParticleStyle), triggerShockwave = true)
     }
 
+    fun rollSurpriseBlindBox() {
+        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+        val candidates = BreezePreset.entries.filter { it != preset }
+        val chosen = candidates[Random.nextInt(candidates.size)]
+        // 65% signature particle, 35% creative cross-match particle!
+        val chosenStyle = if (Random.nextFloat() < 0.65f) {
+            chosen.defaultParticleStyle
+        } else {
+            val pool = when {
+                chosen.isCute -> listOf(ParticleStyle.PAW_PRINTS, ParticleStyle.CUTE_HEARTS, ParticleStyle.PETALS, ParticleStyle.BUBBLES)
+                chosen.isFantasy -> listOf(ParticleStyle.JELLYFISH, ParticleStyle.FIREFLIES, ParticleStyle.SPARKLES, ParticleStyle.BUBBLES)
+                chosen.isTech -> listOf(ParticleStyle.NEURAL_NET, ParticleStyle.DATA_STREAM, ParticleStyle.HEX_NODES)
+                else -> listOf(ParticleStyle.BUBBLES, ParticleStyle.PETALS, ParticleStyle.SPARKLES, ParticleStyle.LEAVES, ParticleStyle.FIREFLIES)
+            }
+            pool[Random.nextInt(pool.size)]
+        }
+        applySettings(
+            settings.copy(preset = chosen, particleStyle = chosenStyle),
+            triggerShockwave = true
+        )
+        previewViewRef?.fireCelestialShower()
+        Toast.makeText(
+            context,
+            "🎲 灵感盲盒：${chosen.emoji} ${chosen.title} × ${chosenStyle.icon} ${chosenStyle.displayName}",
+            Toast.LENGTH_SHORT
+        ).show()
+    }
+
     fun triggerPinWidget(providerClass: Class<*>, label: String, isAutoRetry: Boolean = false) {
         if (pinRequestInFlight) return
         val mgr = AppWidgetManager.getInstance(context)
@@ -279,8 +351,6 @@ private fun BreezeStudioScreen(
             return
         }
 
-        // On Xiaomi HyperOS / MIUI, OP_INSTALL_SHORTCUT (10017) defaults to ignore and
-        // causes com.miui.home to silently drop CONFIRM_PIN_APPWIDGET without showing any dialog.
         val miuiAllowed = checkMiuiShortcutPermission(context)
         if (miuiAllowed == false) {
             if (isAutoRetry) {
@@ -321,8 +391,6 @@ private fun BreezeStudioScreen(
             return
         }
 
-        // Verify that the launcher actually presented a system confirmation popup
-        // (window loses focus / pauses) or pinned the widget, instead of silently dropping it.
         pinRequestInFlight = true
         scope.launch {
             try {
@@ -361,6 +429,7 @@ private fun BreezeStudioScreen(
         }
     }
 
+    MaterialTheme(typography = activeTypography) {
     Box(modifier = Modifier.fillMaxSize()) {
         // 1. Live 120Hz Interactive Preview Canvas
         AndroidView(
@@ -374,12 +443,12 @@ private fun BreezeStudioScreen(
             modifier = Modifier.fillMaxSize()
         )
 
-        // 2. Top Interactive Frosted Clock Card (Tap to fire harmonic shockwave + spring bounce!)
+        // 2. Top Interactive Frosted Clock Card
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .statusBarsPadding()
-                .padding(horizontal = 20.dp, vertical = 16.dp),
+                .padding(horizontal = 18.dp, vertical = 14.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Box(
@@ -387,7 +456,7 @@ private fun BreezeStudioScreen(
                     .scale(clockScale)
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(26.dp))
-                    .background(glassBg.copy(alpha = 0.72f))
+                    .background(glassBg.copy(alpha = 0.74f))
                     .border(
                         width = 1.3.dp,
                         brush = Brush.linearGradient(listOf(glassStroke, secondaryAccent.copy(alpha = 0.45f))),
@@ -398,7 +467,7 @@ private fun BreezeStudioScreen(
                         clockPopTrigger = true
                         previewViewRef?.fireCenterShockwave()
                     }
-                    .padding(horizontal = 20.dp, vertical = 14.dp)
+                    .padding(horizontal = 18.dp, vertical = 13.dp)
             ) {
                 Column {
                     Row(
@@ -406,34 +475,75 @@ private fun BreezeStudioScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(
-                                "${preset.emoji} ${preset.title}",
-                                color = accentColor,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Text(
-                                when {
-                                    preset.isTech -> "TECH"
-                                    preset.isCute -> "CUTE"
-                                    else -> "FRESH"
-                                },
-                                color = secondaryAccent,
-                                fontSize = 9.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(secondaryAccent.copy(alpha = 0.16f))
-                                    .padding(horizontal = 6.dp, vertical = 1.dp)
-                            )
+                        AnimatedContent(
+                            targetState = preset,
+                            transitionSpec = {
+                                (fadeIn(tween(260)) + slideInVertically { it / 2 })
+                                    .togetherWith(fadeOut(tween(180)) + slideOutVertically { -it / 2 })
+                            },
+                            label = "presetTitleAnim",
+                            modifier = Modifier.weight(1f)
+                        ) { targetPreset ->
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    "${targetPreset.emoji} ${targetPreset.title}",
+                                    color = accentColor,
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1
+                                )
+                                Text(
+                                    when {
+                                        targetPreset.isTech -> "TECH"
+                                        targetPreset.isCute -> "CUTE"
+                                        targetPreset.isFantasy -> "DREAM"
+                                        else -> "FRESH"
+                                    },
+                                    color = secondaryAccent,
+                                    fontSize = 9.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(secondaryAccent.copy(alpha = 0.16f))
+                                        .padding(horizontal = 6.dp, vertical = 1.dp)
+                                )
+                                Text(
+                                    targetPreset.subtitle,
+                                    color = textSub.copy(alpha = 0.85f),
+                                    fontSize = 10.5.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                             IconButton(
-                                onClick = { cycleNextTheme() },
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    showFontStudio = true
+                                },
                                 modifier = Modifier.size(30.dp)
                             ) {
-                                Icon(Icons.Default.Casino, "切换主题", tint = accentColor, modifier = Modifier.size(18.dp))
+                                Icon(Icons.Default.TextFields, "字体工坊", tint = accentColor, modifier = Modifier.size(18.dp))
+                            }
+                            IconButton(
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    clockPopTrigger = true
+                                    previewViewRef?.fireCelestialShower()
+                                },
+                                modifier = Modifier.size(30.dp)
+                            ) {
+                                Icon(Icons.Default.AutoFixHigh, "流星奇景", tint = secondaryAccent, modifier = Modifier.size(18.dp))
+                            }
+                            IconButton(
+                                onClick = { rollSurpriseBlindBox() },
+                                modifier = Modifier.size(30.dp)
+                            ) {
+                                Icon(Icons.Default.Casino, "灵感盲盒", tint = accentColor, modifier = Modifier.size(18.dp))
                             }
                             IconButton(
                                 onClick = {
@@ -460,18 +570,21 @@ private fun BreezeStudioScreen(
                     )
                     Text(
                         when {
-                            preset.isCute -> "$dateStr · 轻点摸头触发爱心跳跃 · 滑动逗弄萌宠眼神"
-                            preset.isTech -> "$dateStr · 双击画面脉冲爆发 · 滑动召唤神经光束"
-                            else -> "$dateStr · 双击画面脉冲爆发 · 滑动召唤流光水波"
+                            preset.isCute -> "$dateStr · 点萌宠换4种表情 · 长按引力漩涡 · 摇一摇流星雨"
+                            preset.isFantasy -> "$dateStr · 滑动丝带光轨 · 长按蓄力漩涡 · 摇一摇召唤流星雨"
+                            preset.isTech -> "$dateStr · 长按引力矩阵 · 双击超脉冲 · 滑动召唤神经光束"
+                            else -> "$dateStr · 滑动丝带水波 · 长按蓄力漩涡 · 摇一摇召唤流星"
                         },
                         color = textSub,
-                        fontSize = 11.5.sp
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
         }
 
-        // 3. Collapsed Pure-Play Floating Pill vs Expanded Studio Panel (Spring Slide Transition!)
+        // 3. Collapsed Pure-Play Floating Pill vs Expanded Studio Panel
         AnimatedVisibility(
             visible = panelCollapsed,
             enter = fadeIn(tween(260)) + slideInVertically(spring(dampingRatio = Spring.DampingRatioMediumBouncy)) { it },
@@ -492,15 +605,26 @@ private fun BreezeStudioScreen(
                 }
                 Button(
                     onClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        previewViewRef?.fireCelestialShower()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = glassBg),
+                    shape = RoundedCornerShape(24.dp),
+                    modifier = Modifier.border(1.dp, glassStroke, RoundedCornerShape(24.dp))
+                ) {
+                    Text("🌠 流星雨", color = accentColor, fontWeight = FontWeight.SemiBold)
+                }
+                Button(
+                    onClick = {
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         panelCollapsed = false
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = accentColor),
                     shape = RoundedCornerShape(24.dp)
                 ) {
-                    Icon(Icons.Default.Palette, null, Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("展开主题面板")
+                    Icon(Icons.Default.Palette, null, Modifier.size(18.dp), tint = primaryBtnTextColor)
+                    Spacer(Modifier.width(5.dp))
+                    Text("展开面板", color = primaryBtnTextColor)
                 }
             }
         }
@@ -529,7 +653,7 @@ private fun BreezeStudioScreen(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(11.dp)
             ) {
-                // Header + Category Filter Pills (horizontally scrollable for Fresh / Cute / Tech!)
+                // Header + 5 Category Filter Pills (ALL / FRESH / CUTE / FANTASY / TECH)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -561,7 +685,7 @@ private fun BreezeStudioScreen(
                             ) {
                                 Text(
                                     cat.displayName,
-                                    color = if (active) (if (preset.isDark && preset.isTech) Color(0xFF040714) else Color.White) else textMain,
+                                    color = if (active) primaryBtnTextColor else textMain,
                                     fontSize = 12.sp,
                                     fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
                                     maxLines = 1
@@ -580,7 +704,7 @@ private fun BreezeStudioScreen(
                     }
                 }
 
-                // Spring-Interactive Theme Cards Carousel
+                // Spring-Interactive Miniature Artwork Theme Cards Carousel (20 Themes!)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -602,7 +726,7 @@ private fun BreezeStudioScreen(
                     }
                 }
 
-                // 7 Particle Styles (Fresh + Tech)
+                // 12 Particle Styles (Fresh + Cute + Dreamy Fantasy + Tech)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -625,11 +749,36 @@ private fun BreezeStudioScreen(
                 // Expandable Fine-Tune Controls
                 AnimatedVisibility(visible = showAdvanced) {
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("粒子/节点密度: ${settings.particleCount}", color = textSub, fontSize = 12.sp)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("粒子/节点密度: ${settings.particleCount}", color = textSub, fontSize = 12.sp)
+                            Text(
+                                "恢复默认配搭",
+                                color = accentColor,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        applySettings(
+                                            BreezeSettings(
+                                                preset = preset,
+                                                particleStyle = preset.defaultParticleStyle
+                                            ),
+                                            triggerShockwave = true
+                                        )
+                                    }
+                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
                         Slider(
                             value = settings.particleCount.toFloat(),
                             onValueChange = { applySettings(settings.copy(particleCount = it.toInt())) },
-                            valueRange = 14f..72f
+                            valueRange = 14f..75f
                         )
                         Text("动画速率: ${String.format("%.1f", settings.animationSpeed)}x", color = textSub, fontSize = 12.sp)
                         Slider(
@@ -642,6 +791,7 @@ private fun BreezeStudioScreen(
                                 when {
                                     preset.isTech -> "HUD脉冲波"
                                     preset.isCute -> "萌宠爱心波纹"
+                                    preset.isFantasy -> "星尘梦境波纹"
                                     else -> "触控水波"
                                 },
                                 settings.enableTouchRipples,
@@ -649,13 +799,13 @@ private fun BreezeStudioScreen(
                             ) {
                                 applySettings(settings.copy(enableTouchRipples = it))
                             }
-                            MiniToggle("指尖光束/尾迹", settings.enableFingerParticles, textMain) {
-                                applySettings(settings.copy(enableFingerParticles = it))
+                            MiniToggle("丝带&长按漩涡", settings.enableSilkTrail, textMain) {
+                                applySettings(settings.copy(enableSilkTrail = it))
                             }
                         }
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            MiniToggle("3D陀螺仪视差", settings.enableGyroParallax, textMain) {
-                                applySettings(settings.copy(enableGyroParallax = it))
+                            MiniToggle("晨光/极光流星", settings.enableAmbientMagic, textMain) {
+                                applySettings(settings.copy(enableAmbientMagic = it))
                             }
                             MiniToggle(
                                 when {
@@ -667,6 +817,14 @@ private fun BreezeStudioScreen(
                                 textMain
                             ) {
                                 applySettings(settings.copy(enableWaveRibbons = it))
+                            }
+                        }
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            MiniToggle("陀螺仪&摇一摇", settings.enableGyroParallax, textMain) {
+                                applySettings(settings.copy(enableGyroParallax = it))
+                            }
+                            MiniToggle("昼夜灵动光影", settings.enableDayNightSync, textMain) {
+                                applySettings(settings.copy(enableDayNightSync = it))
                             }
                         }
                     }
@@ -693,13 +851,13 @@ private fun BreezeStudioScreen(
                         .fillMaxWidth()
                         .height(48.dp)
                 ) {
-                    Icon(Icons.Default.AutoAwesome, null, Modifier.size(18.dp))
+                    Icon(Icons.Default.AutoAwesome, null, Modifier.size(18.dp), tint = primaryBtnTextColor)
                     Spacer(Modifier.width(8.dp))
                     Text(
                         "一键应用到桌面与锁屏",
                         fontWeight = FontWeight.Bold,
                         fontSize = 15.sp,
-                        color = if (preset.isDark && preset.isTech) Color(0xFF040714) else Color.White
+                        color = primaryBtnTextColor
                     )
                 }
 
@@ -727,10 +885,75 @@ private fun BreezeStudioScreen(
                         Text("添加一键换肤胶囊", fontSize = 12.sp, color = accentColor)
                     }
                 }
+
+                // Font Studio Entry Banner (Device Hidden Fonts + Official Xiaomi Global Font Direct Jump)
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(15.dp))
+                        .background(accentColor.copy(alpha = 0.12f))
+                        .border(1.dp, accentColor.copy(alpha = 0.34f), RoundedCornerShape(15.dp))
+                        .clickable {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            showFontStudio = true
+                        }
+                        .padding(horizontal = 14.dp, vertical = 10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(9.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Default.TextFields, null, tint = accentColor, modifier = Modifier.size(19.dp))
+                            Column {
+                                Text(
+                                    "手机字体工坊（全机全局换字体 · 隐藏预装字库）",
+                                    color = textMain,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    "当前字风：${effectiveFontStyle.displayName}${if (settings.fontStyle == BreezeFontStyle.AUTO_THEME) "（随主题自动）" else ""} · 一键直达官方免费全局字体",
+                                    color = textSub,
+                                    fontSize = 10.5.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        Icon(Icons.Default.ChevronRight, null, tint = accentColor, modifier = Modifier.size(18.dp))
+                    }
+                }
             }
         }
 
-        // 4. Widget Pin Permission / Manual Fallback Guide Dialog (when HyperOS / launcher blocks popup)
+        // 3.5. Font Studio Modal Dialog (Real /product/fonts/ Preview + Global System Font Jumps)
+        if (showFontStudio) {
+            FontStudioDialog(
+                preset = preset,
+                currentFontStyle = settings.fontStyle,
+                effectiveFontStyle = effectiveFontStyle,
+                accentColor = accentColor,
+                secondaryAccent = secondaryAccent,
+                textMain = textMain,
+                textSub = textSub,
+                primaryBtnTextColor = primaryBtnTextColor,
+                onSelectAppFont = { chosen ->
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    applySettings(settings.copy(fontStyle = chosen), triggerShockwave = false)
+                },
+                onDismiss = { showFontStudio = false }
+            )
+        }
+
+        // 4. Widget Pin Permission / Manual Fallback Guide Dialog
         pinHelpTarget?.let { target ->
             val onXiaomi = isXiaomiDevice()
             val dialogContainer = if (preset.isDark) Color(0xF210172A) else Color(0xFAFFFFFF)
@@ -800,7 +1023,7 @@ private fun BreezeStudioScreen(
                     ) {
                         Text(
                             text = if (onXiaomi) "去开启权限" else "前往应用权限",
-                            color = if (preset.isDark && preset.isTech) Color(0xFF040714) else Color.White,
+                            color = primaryBtnTextColor,
                             fontWeight = FontWeight.Bold
                         )
                     }
@@ -811,6 +1034,331 @@ private fun BreezeStudioScreen(
                     }
                 }
             )
+        }
+    }
+    }
+}
+
+@Composable
+private fun FontStudioDialog(
+    preset: BreezePreset,
+    currentFontStyle: BreezeFontStyle,
+    effectiveFontStyle: BreezeFontStyle,
+    accentColor: Color,
+    secondaryAccent: Color,
+    textMain: Color,
+    textSub: Color,
+    primaryBtnTextColor: Color,
+    onSelectAppFont: (BreezeFontStyle) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val haptics = LocalHapticFeedback.current
+    var previewInput by remember(effectiveFontStyle) {
+        mutableStateOf(effectiveFontStyle.samplePoem)
+    }
+
+    val dialogBg = if (preset.isDark) Color(0xF50A1122) else Color(0xFDFFFFFF)
+    val cardBg = if (preset.isDark) Color(0xC8101C36) else Color(0xEEF3F7FC)
+    val activePreviewFamily = remember(effectiveFontStyle, preset) {
+        BreezeFontEngine.getComposeFontFamily(effectiveFontStyle, preset)
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth(0.93f)
+                .fillMaxHeight(0.87f)
+                .clip(RoundedCornerShape(28.dp))
+                .background(dialogBg)
+                .border(
+                    1.3.dp,
+                    Brush.linearGradient(listOf(accentColor.copy(alpha = 0.55f), secondaryAccent.copy(alpha = 0.40f))),
+                    RoundedCornerShape(28.dp)
+                )
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            // Header
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        "🔤 手机字体工坊",
+                        color = textMain,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        "全手机全局永久换字体 · 本机隐藏正版字库实时切换",
+                        color = textSub,
+                        fontSize = 11.5.sp
+                    )
+                }
+                IconButton(onClick = onDismiss, modifier = Modifier.size(30.dp)) {
+                    Icon(Icons.Default.Close, "关闭", tint = textSub, modifier = Modifier.size(19.dp))
+                }
+            }
+
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                // Section 1: Live Real-TTF Preview & In-App Typography Switcher
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(cardBg)
+                        .border(1.dp, accentColor.copy(alpha = 0.30f), RoundedCornerShape(20.dp))
+                        .padding(13.dp),
+                    verticalArrangement = Arrangement.spacedBy(9.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            "① 清风主题 & 时钟真字库实时切换",
+                            color = accentColor,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        val hasNative = BreezeFontEngine.hasBuiltinFontFile(effectiveFontStyle)
+                        Text(
+                            if (hasNative) "已加载本机隐藏字库" else "系统标准字库",
+                            color = secondaryAccent,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(secondaryAccent.copy(alpha = 0.15f))
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+
+                    // Live large clock & editable text sample rendered in real /product/fonts/ TTF!
+                    Text(
+                        "21:48 · ${preset.title}",
+                        fontFamily = activePreviewFamily,
+                        color = textMain,
+                        fontSize = 26.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                    OutlinedTextField(
+                        value = previewInput,
+                        onValueChange = { previewInput = it },
+                        singleLine = true,
+                        textStyle = LocalTextStyle.current.copy(
+                            fontFamily = activePreviewFamily,
+                            fontSize = 15.sp,
+                            color = textMain
+                        ),
+                        label = { Text("输入任意文字试看真实字体效果", fontSize = 11.sp, color = textSub) },
+                        shape = RoundedCornerShape(12.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = accentColor,
+                            unfocusedBorderColor = textSub.copy(alpha = 0.3f)
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    // 7 Real Font Style Chips (each rendered in its own real typeface!)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        BreezeFontStyle.entries.forEach { style ->
+                            val selected = currentFontStyle == style
+                            val chipFamily = remember(style, preset) {
+                                BreezeFontEngine.getComposeFontFamily(style, preset)
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(13.dp))
+                                    .background(if (selected) accentColor else accentColor.copy(alpha = 0.11f))
+                                    .border(
+                                        1.dp,
+                                        if (selected) accentColor else accentColor.copy(alpha = 0.25f),
+                                        RoundedCornerShape(13.dp)
+                                    )
+                                    .clickable { onSelectAppFont(style) }
+                                    .padding(horizontal = 11.dp, vertical = 7.dp)
+                            ) {
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Text(
+                                        style.displayName,
+                                        fontFamily = chipFamily,
+                                        color = if (selected) primaryBtnTextColor else textMain,
+                                        fontSize = 12.5.sp,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                    )
+                                    Text(
+                                        style.badge,
+                                        color = if (selected) primaryBtnTextColor.copy(alpha = 0.85f) else textSub,
+                                        fontSize = 9.5.sp
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Section 2: System-Wide Global Font Permanent Replacement (Official Xiaomi HyperOS Channels)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(cardBg)
+                        .border(1.dp, secondaryAccent.copy(alpha = 0.30f), RoundedCornerShape(20.dp))
+                        .padding(13.dp),
+                    verticalArrangement = Arrangement.spacedBy(9.dp)
+                ) {
+                    Text(
+                        "② 全手机全局换字体（微信 / 设置 / 状态栏永久生效）",
+                        color = accentColor,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        "一键跳过主题商店首页广告，直达小米官方字体库或系统无级字重页，应用后全手机永久生效、不自动还原，且不覆盖当前动态壁纸：",
+                        color = textSub,
+                        fontSize = 11.sp,
+                        lineHeight = 16.sp
+                    )
+
+                    // 3 Direct System Font Control Buttons
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(7.dp)
+                    ) {
+                        Button(
+                            onClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                BreezeFontEngine.openSystemGlobalFontStore(context)
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = accentColor),
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                            modifier = Modifier.weight(1.1f)
+                        ) {
+                            Text("官方字体商城", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = primaryBtnTextColor, maxLines = 1)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                BreezeFontEngine.openSystemFontWeightAndSwitchSettings(context)
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
+                            modifier = Modifier.weight(1.15f)
+                        ) {
+                            Text("全局粗细/已下", fontSize = 11.5.sp, color = accentColor, maxLines = 1)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                BreezeFontEngine.openSystemLocalTtfImporter(context)
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
+                            modifier = Modifier.weight(0.95f)
+                        ) {
+                            Text("导入TTF", fontSize = 11.5.sp, color = secondaryAccent, maxLines = 1)
+                        }
+                    }
+
+                    // 6 Curated Popular Free Global Font Recommendations with Real Typeface Preview!
+                    BreezeFontEngine.curatedGlobalFonts.forEach { rec ->
+                        val recFamily = remember(rec.previewStyle, preset) {
+                            BreezeFontEngine.getComposeFontFamily(rec.previewStyle, preset)
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(dialogBg.copy(alpha = 0.65f))
+                                .border(0.8.dp, accentColor.copy(alpha = 0.20f), RoundedCornerShape(14.dp))
+                                .clickable {
+                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    BreezeFontEngine.openSystemGlobalFontStore(context, rec.searchKeyword)
+                                }
+                                .padding(horizontal = 11.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        rec.name,
+                                        fontFamily = recFamily,
+                                        color = textMain,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        rec.styleTag,
+                                        color = secondaryAccent,
+                                        fontSize = 9.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(5.dp))
+                                            .background(secondaryAccent.copy(alpha = 0.14f))
+                                            .padding(horizontal = 5.dp, vertical = 1.dp)
+                                    )
+                                }
+                                Text(
+                                    rec.description,
+                                    fontFamily = recFamily,
+                                    color = textSub,
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(accentColor.copy(alpha = 0.16f))
+                                    .padding(horizontal = 9.dp, vertical = 6.dp)
+                            ) {
+                                Text(
+                                    "去全局应用",
+                                    color = accentColor,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            Button(
+                onClick = onDismiss,
+                colors = ButtonDefaults.buttonColors(containerColor = accentColor),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("完成", color = primaryBtnTextColor, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+            }
         }
     }
 }
@@ -825,7 +1373,7 @@ private fun ThemePresetCard(
     val pressed by interaction.collectIsPressedAsState()
     val scale by animateFloatAsState(
         targetValue = when {
-            pressed -> 0.91f
+            pressed -> 0.90f
             selected -> 1.05f
             else -> 0.96f
         },
@@ -836,34 +1384,41 @@ private fun ThemePresetCard(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier
             .scale(scale)
-            .width(86.dp)
-            .clip(RoundedCornerShape(18.dp))
+            .width(92.dp)
+            .clip(RoundedCornerShape(19.dp))
             .background(
-                Brush.verticalGradient(listOf(Color(item.bgTop), Color(item.bgMid)))
+                Brush.verticalGradient(listOf(Color(item.bgTop), Color(item.bgMid), Color(item.bgBottom)))
             )
             .border(
-                width = if (selected) 2.2.dp else 1.dp,
+                width = if (selected) 2.3.dp else 1.dp,
                 brush = Brush.linearGradient(
                     listOf(
-                        Color(item.accentColor).copy(alpha = if (selected) 1f else 0.3f),
-                        Color(item.secondaryAccent).copy(alpha = if (selected) 0.9f else 0.2f)
+                        Color(item.accentColor).copy(alpha = if (selected) 1f else 0.32f),
+                        Color(item.secondaryAccent).copy(alpha = if (selected) 0.92f else 0.22f)
                     )
                 ),
-                shape = RoundedCornerShape(18.dp)
+                shape = RoundedCornerShape(19.dp)
             )
             .clickable(interactionSource = interaction, indication = null, onClick = onClick)
             .padding(vertical = 10.dp, horizontal = 6.dp)
     ) {
         Box(
             modifier = Modifier
-                .size(32.dp)
+                .size(34.dp)
                 .clip(CircleShape)
-                .background(Color(item.accentColor).copy(alpha = 0.22f)),
+                .background(
+                    Brush.radialGradient(
+                        listOf(
+                            Color(item.accentColor).copy(alpha = 0.28f),
+                            Color(item.secondaryAccent).copy(alpha = 0.10f)
+                        )
+                    )
+                ),
             contentAlignment = Alignment.Center
         ) {
-            Text(item.emoji, fontSize = 16.sp)
+            Text(item.emoji, fontSize = 17.sp)
         }
-        Spacer(Modifier.height(6.dp))
+        Spacer(Modifier.height(5.dp))
         Text(
             item.title,
             color = Color(item.textPrimary),
@@ -871,14 +1426,21 @@ private fun ThemePresetCard(
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
             maxLines = 1
         )
+        Text(
+            "${item.defaultParticleStyle.icon} ${item.defaultParticleStyle.displayName}",
+            color = Color(item.textSecondary).copy(alpha = 0.85f),
+            fontSize = 9.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 
 @Composable
 private fun MiniToggle(label: String, checked: Boolean, textColor: Color, onChange: (Boolean) -> Unit) {
     Row(verticalAlignment = Alignment.CenterVertically) {
-        Text(label, color = textColor, fontSize = 12.sp)
-        Spacer(Modifier.width(6.dp))
+        Text(label, color = textColor, fontSize = 11.5.sp)
+        Spacer(Modifier.width(5.dp))
         Switch(checked = checked, onCheckedChange = onChange)
     }
 }
@@ -898,7 +1460,6 @@ private fun checkMiuiShortcutPermission(context: Context): Boolean? {
             Int::class.javaPrimitiveType,
             String::class.java
         )
-        // MIUI / HyperOS OP_INSTALL_SHORTCUT = 10017
         val mode = method.invoke(ops, 10017, Process.myUid(), context.packageName) as Int
         mode == AppOpsManager.MODE_ALLOWED
     }.getOrNull()

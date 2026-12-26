@@ -4,6 +4,7 @@ import android.graphics.*
 import com.breeze.theme.model.AnimalMascot
 import com.breeze.theme.model.BreezeSettings
 import com.breeze.theme.model.ParticleStyle
+import java.util.Calendar
 import kotlin.math.*
 import kotlin.random.Random
 
@@ -41,13 +42,51 @@ private data class BurstParticle(
     val rotSpeed: Float = 2f
 )
 
+private data class TrailNode(
+    val x: Float,
+    val y: Float,
+    var age: Float = 0f,
+    val maxAge: Float = 0.44f
+)
+
+private data class StarDot(
+    val nx: Float,
+    val ny: Float,
+    val size: Float,
+    val twinkleSpeed: Float,
+    val phase: Float,
+    val depth: Float
+)
+
+private data class Meteor(
+    var x: Float,
+    var y: Float,
+    val vx: Float,
+    val vy: Float,
+    val length: Float,
+    var age: Float = 0f,
+    val maxAge: Float = 1.1f
+)
+
 /**
- * 120Hz interactive physics renderer supporting both Fresh Organic themes and Sci-Fi Tech themes:
- * - Liquid aurora orbs + gossamer waves (Fresh)
- * - 3D perspective cyber grid + radar rings + neural constellation beams to fingertip (Tech)
- * - Water ripples / Sci-Fi segmented HUD lock-on shockwaves + double-tap super pulse
+ * 120Hz interactive physics & atmospheric renderer v2.0:
+ * - Fresh Organic: Volumetric Tyndall sunbeams + liquid aurora orbs + kinetic wave ribbons
+ * - Cute Pets (6 mascots incl. Maple Fox): Eye tracking, multi-mood petting reactions (hearts / music notes / starry eyes / spin bounce)
+ * - Dreamy Fantasy: Flowing Northern Lights curtains, sunset ocean reflections, pulsing bioluminescent jellyfish, firefly lanterns & meteors
+ * - Sci-Fi Tech: 3D perspective cyber grid, radar rings, neural constellation beams & HUD lock-on shockwaves
+ * - Tactile Touch Playground: Glowing silk finger ribbon, long-press orbital gravity vortex + supernova release, & shake-to-summon shower
  */
 class BreezeSceneRenderer(initialSettings: BreezeSettings) {
+
+    enum class HapticCue {
+        DOUBLE_TAP_PULSE,
+        VORTEX_READY,
+        VORTEX_RELEASE,
+        MASCOT_PET,
+        SHAKE_SHOWER
+    }
+
+    var onHapticCue: ((HapticCue) -> Unit)? = null
 
     var settings: BreezeSettings = initialSettings
         set(value) {
@@ -74,16 +113,32 @@ class BreezeSceneRenderer(initialSettings: BreezeSettings) {
     private var smoothTiltY = 0f
     private var pageOffset = 0.5f
 
+    // Shake detection state
+    private var lastAccelMag = 9.8f
+    private var lastShakeAt = 0L
+
+    // Touch, silk ribbon & long-press gravity vortex state
     private var touchActive = false
     private var touchX = 0f
     private var touchY = 0f
+    private var touchDownX = 0f
+    private var touchDownY = 0f
+    private var touchHoldSec = 0f
+    private var vortexReadySignaled = false
     private var lastTapAt = 0L
     private var lastTrailSpawnAt = 0L
+    private var lastVortexNoteAt = 0L
+    private var waveImpulse = 0f
 
-    // Interactive cute mascot physics state
+    // Interactive cute mascot physics & multi-mood state
     private var mascotHappyTimer = 0f
+    private var mascotMood = 0 // 0=hearts, 1=music notes, 2=starry eyes, 3=joyful spin wiggle
+    private var mascotCenterX = 0f
+    private var mascotCenterY = 0f
+    private var mascotHitRadius = 180f
     private var mascotLookX = 0f
     private var mascotLookY = 0f
+
     private val mascotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val mascotStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
@@ -96,16 +151,27 @@ class BreezeSceneRenderer(initialSettings: BreezeSettings) {
     private val particles = ArrayList<AmbientParticle>()
     private val ripples = ArrayList<TouchRipple>()
     private val bursts = ArrayList<BurstParticle>()
+    private val trailNodes = ArrayList<TrailNode>(48)
+    private val meteors = ArrayList<Meteor>(12)
+    private val stars = ArrayList<StarDot>(52)
+    private var nextAutoMeteorIn = 3.2f
 
     private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val orbPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val beamPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val wavePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND }
+    private val trailPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
     private val particlePaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND }
     private val wavePath = Path()
     private val shapePath = Path()
+    private val beamPath = Path()
     private val arcRect = RectF()
 
     fun resize(w: Int, h: Int) {
@@ -113,39 +179,113 @@ class BreezeSceneRenderer(initialSettings: BreezeSettings) {
         val firstInit = (width == 0 || height == 0)
         width = w
         height = h
+        if (stars.isEmpty()) {
+            repeat(48) {
+                stars.add(
+                    StarDot(
+                        nx = Random.nextFloat(),
+                        ny = Random.nextFloat() * 0.72f,
+                        size = 1.6f + Random.nextFloat() * 3.2f,
+                        twinkleSpeed = 1.2f + Random.nextFloat() * 2.8f,
+                        phase = Random.nextFloat() * 6.28f,
+                        depth = 0.25f + Random.nextFloat() * 0.75f
+                    )
+                )
+            }
+        }
         if (firstInit || particles.isEmpty()) {
             particles.clear()
             syncParticleCount()
         }
     }
 
-    fun setTilt(gx: Float, gy: Float) {
+    fun setTilt(gx: Float, gy: Float, gz: Float = 0f) {
         targetTiltX = (-gx / 6.5f).coerceIn(-1f, 1f)
         targetTiltY = ((gy - 5.5f) / 6.5f).coerceIn(-1f, 1f)
+
+        if (settings.enableAmbientMagic) {
+            val mag = sqrt(gx * gx + gy * gy + gz * gz)
+            val delta = abs(mag - lastAccelMag)
+            lastAccelMag = mag * 0.35f + lastAccelMag * 0.65f
+            val now = System.currentTimeMillis()
+            if (delta > 12.8f && now - lastShakeAt > 1800L && width > 0 && height > 0) {
+                lastShakeAt = now
+                triggerCelestialShower()
+                onHapticCue?.invoke(HapticCue.SHAKE_SHOWER)
+            }
+        }
     }
 
     fun setPageOffset(xOffset: Float) {
         pageOffset = xOffset.coerceIn(0f, 1f)
     }
 
+    fun triggerCelestialShower() {
+        if (width <= 0 || height <= 0) return
+        repeat(6) { idx ->
+            spawnMeteor(
+                startX = width * (0.18f + Random.nextFloat() * 0.75f),
+                startY = height * (0.04f + idx * 0.045f)
+            )
+        }
+        waveImpulse = (waveImpulse + 1.0f).coerceAtMost(1.8f)
+        if (settings.preset.mascot != AnimalMascot.NONE) {
+            mascotMood = (mascotMood + 1) % 4
+            mascotHappyTimer = 1.55f
+        }
+        spawnBurst(width * 0.5f, height * 0.34f, count = 18, speedScale = 1.35f)
+    }
+
+    private fun spawnMeteor(startX: Float? = null, startY: Float? = null) {
+        if (meteors.size >= 12 || width <= 0 || height <= 0) return
+        val sx = startX ?: (width * (0.25f + Random.nextFloat() * 0.72f))
+        val sy = startY ?: (height * (0.03f + Random.nextFloat() * 0.28f))
+        val speed = min(width, height) * (0.85f + Random.nextFloat() * 0.55f)
+        val angle = (128f + Random.nextFloat() * 18f) * (PI.toFloat() / 180f)
+        meteors.add(
+            Meteor(
+                x = sx,
+                y = sy,
+                vx = cos(angle) * speed,
+                vy = sin(angle) * speed,
+                length = min(width, height) * (0.16f + Random.nextFloat() * 0.14f),
+                maxAge = 0.75f + Random.nextFloat() * 0.45f
+            )
+        )
+    }
+
     fun triggerPulseAt(x: Float, y: Float, superPulse: Boolean = false) {
         if (width <= 0 || height <= 0) return
+        waveImpulse = (waveImpulse + if (superPulse) 1.1f else 0.45f).coerceAtMost(1.8f)
+
         if (settings.preset.mascot != AnimalMascot.NONE) {
-            mascotHappyTimer = if (superPulse) 1.45f else 0.95f
+            val dx = x - mascotCenterX
+            val dy = y - mascotCenterY
+            val hitMascot = (dx * dx + dy * dy) <= (mascotHitRadius * mascotHitRadius * 1.35f)
+            if (hitMascot || superPulse) {
+                mascotMood = (mascotMood + 1) % 4
+                mascotHappyTimer = if (superPulse) 1.6f else 1.25f
+                if (hitMascot) onHapticCue?.invoke(HapticCue.MASCOT_PET)
+            } else {
+                mascotHappyTimer = max(mascotHappyTimer, 0.88f)
+            }
         }
-        if (settings.enableTouchRipples && ripples.size < 12) {
+        if (settings.enableTouchRipples && ripples.size < 14) {
             ripples.add(
                 TouchRipple(
                     x = x,
                     y = y,
                     maxAge = if (superPulse) 1.45f else 1.15f,
-                    maxRadius = min(width, height) * (if (superPulse) 0.72f else 0.44f),
+                    maxRadius = min(width, height) * (if (superPulse) 0.74f else 0.44f),
                     isSuper = superPulse
                 )
             )
         }
         if (settings.enableFingerParticles) {
-            spawnBurst(x, y, count = if (superPulse) 18 else 9, speedScale = if (superPulse) 1.45f else 1.0f)
+            spawnBurst(x, y, count = if (superPulse) 20 else 9, speedScale = if (superPulse) 1.48f else 1.0f)
+        }
+        if (superPulse && settings.enableAmbientMagic) {
+            spawnMeteor()
         }
     }
 
@@ -153,9 +293,21 @@ class BreezeSceneRenderer(initialSettings: BreezeSettings) {
         touchActive = true
         touchX = x
         touchY = y
+        touchDownX = x
+        touchDownY = y
+        touchHoldSec = 0f
+        vortexReadySignaled = false
+
+        if (settings.enableSilkTrail) {
+            addTrailNode(x, y)
+        }
+
         val now = System.currentTimeMillis()
-        val isDoubleTap = (now - lastTapAt) in 60L..340L
+        val isDoubleTap = (now - lastTapAt) in 55L..340L
         lastTapAt = now
+        if (isDoubleTap) {
+            onHapticCue?.invoke(HapticCue.DOUBLE_TAP_PULSE)
+        }
         triggerPulseAt(x, y, superPulse = isDoubleTap)
     }
 
@@ -163,22 +315,69 @@ class BreezeSceneRenderer(initialSettings: BreezeSettings) {
         touchActive = true
         touchX = x
         touchY = y
+        if (settings.enableSilkTrail) {
+            addTrailNode(x, y)
+        }
         val now = System.currentTimeMillis()
-        if (settings.enableFingerParticles && now - lastTrailSpawnAt >= 32L) {
+        if (settings.enableFingerParticles && now - lastTrailSpawnAt >= 30L) {
             lastTrailSpawnAt = now
             spawnBurst(x, y, count = 2, speedScale = 0.58f)
         }
     }
 
     fun onTouchUp() {
+        if (touchActive && settings.enableSilkTrail) {
+            val vortexPower = ((touchHoldSec - 0.30f) / 0.75f).coerceIn(0f, 1f)
+            if (vortexPower >= 0.38f) {
+                // Release charged Gravity Vortex into a glorious radial Supernova!
+                waveImpulse = (waveImpulse + 1.25f).coerceAtMost(2.0f)
+                if (settings.enableTouchRipples && ripples.size < 14) {
+                    ripples.add(
+                        TouchRipple(
+                            x = touchX,
+                            y = touchY,
+                            maxAge = 1.5f,
+                            maxRadius = min(width, height) * (0.55f + 0.30f * vortexPower),
+                            isSuper = true
+                        )
+                    )
+                }
+                spawnBurst(
+                    touchX,
+                    touchY,
+                    count = (16 + (16 * vortexPower).toInt()),
+                    speedScale = 1.25f + 0.55f * vortexPower
+                )
+                if (settings.preset.mascot != AnimalMascot.NONE) {
+                    mascotMood = (mascotMood + 1) % 4
+                    mascotHappyTimer = 1.5f
+                }
+                onHapticCue?.invoke(HapticCue.VORTEX_RELEASE)
+            }
+        }
         touchActive = false
+        touchHoldSec = 0f
+        vortexReadySignaled = false
+    }
+
+    private fun addTrailNode(x: Float, y: Float) {
+        if (trailNodes.isNotEmpty()) {
+            val last = trailNodes.last()
+            val dx = x - last.x
+            val dy = y - last.y
+            if (dx * dx + dy * dy < 36f) return
+        }
+        if (trailNodes.size >= 44) {
+            trailNodes.removeAt(0)
+        }
+        trailNodes.add(TrailNode(x, y))
     }
 
     private fun spawnBurst(x: Float, y: Float, count: Int, speedScale: Float) {
-        if (bursts.size > 110) return
+        if (bursts.size > 130) return
         for (i in 0 until count) {
             val angle = Random.nextFloat() * (2f * PI.toFloat())
-            val speed = (85f + Random.nextFloat() * 220f) * speedScale
+            val speed = (85f + Random.nextFloat() * 230f) * speedScale
             bursts.add(
                 BurstParticle(
                     x = x,
@@ -212,6 +411,8 @@ class BreezeSceneRenderer(initialSettings: BreezeSettings) {
             ParticleStyle.DATA_STREAM -> 140f + Random.nextFloat() * 220f
             ParticleStyle.NEURAL_NET -> (Random.nextFloat() - 0.5f) * 44f
             ParticleStyle.MINI_FISH -> (Random.nextFloat() - 0.5f) * 18f
+            ParticleStyle.JELLYFISH -> -(18f + Random.nextFloat() * 34f)
+            ParticleStyle.FIREFLIES -> -(14f + Random.nextFloat() * 32f)
             ParticleStyle.PETALS, ParticleStyle.LEAVES -> 28f + Random.nextFloat() * 55f
             else -> -(22f + Random.nextFloat() * 48f)
         }
@@ -219,6 +420,8 @@ class BreezeSceneRenderer(initialSettings: BreezeSettings) {
             ParticleStyle.DATA_STREAM -> 0f
             ParticleStyle.NEURAL_NET -> (Random.nextFloat() - 0.5f) * 44f
             ParticleStyle.MINI_FISH -> (if (Random.nextBoolean()) 1f else -1f) * (36f + Random.nextFloat() * 56f)
+            ParticleStyle.JELLYFISH -> (Random.nextFloat() - 0.5f) * 18f
+            ParticleStyle.FIREFLIES -> (Random.nextFloat() - 0.5f) * 32f
             else -> (Random.nextFloat() - 0.5f) * 28f
         }
         val x = when {
@@ -229,8 +432,8 @@ class BreezeSceneRenderer(initialSettings: BreezeSettings) {
         val y = when {
             randomY || isHorizontal -> Random.nextFloat() * height
             style == ParticleStyle.NEURAL_NET -> Random.nextFloat() * height
-            isFalling -> -40f
-            else -> height + 40f
+            isFalling -> -45f
+            else -> height + 55f
         }
         return AmbientParticle(
             x = x,
@@ -244,12 +447,14 @@ class BreezeSceneRenderer(initialSettings: BreezeSettings) {
                 ParticleStyle.PAW_PRINTS -> 9f + Random.nextFloat() * 13f
                 ParticleStyle.CUTE_HEARTS -> 8f + Random.nextFloat() * 13f
                 ParticleStyle.MINI_FISH -> 10f + Random.nextFloat() * 13f
+                ParticleStyle.JELLYFISH -> 14f + Random.nextFloat() * 18f
+                ParticleStyle.FIREFLIES -> 6f + Random.nextFloat() * 10f
                 else -> 7f + Random.nextFloat() * 17f
             },
-            alpha = 0.35f + Random.nextFloat() * 0.58f,
+            alpha = 0.38f + Random.nextFloat() * 0.56f,
             phase = Random.nextFloat() * 6.28f,
-            rotation = if (isHorizontal) 0f else Random.nextFloat() * 360f,
-            rotSpeed = if (isHorizontal) 0f else (Random.nextFloat() - 0.5f) * 65f,
+            rotation = if (isHorizontal || style == ParticleStyle.JELLYFISH) 0f else Random.nextFloat() * 360f,
+            rotSpeed = if (isHorizontal || style == ParticleStyle.JELLYFISH) 0f else (Random.nextFloat() - 0.5f) * 65f,
             depth = 0.45f + Random.nextFloat() * 0.85f
         )
     }
@@ -259,6 +464,23 @@ class BreezeSceneRenderer(initialSettings: BreezeSettings) {
         val dt = dtSecRaw.coerceIn(0.004f, 0.05f)
         val speed = settings.animationSpeed
         timeSec += dt * speed
+        waveImpulse *= (1f - dt * 2.4f).coerceAtLeast(0f)
+
+        if (touchActive && settings.enableSilkTrail) {
+            touchHoldSec += dt
+            if (!vortexReadySignaled && touchHoldSec >= 0.38f) {
+                vortexReadySignaled = true
+                onHapticCue?.invoke(HapticCue.VORTEX_READY)
+            }
+            if (touchHoldSec >= 0.38f && settings.preset.mascot != AnimalMascot.NONE) {
+                mascotHappyTimer = max(mascotHappyTimer, 0.45f)
+                val now = System.currentTimeMillis()
+                if (now - lastVortexNoteAt > 260L) {
+                    lastVortexNoteAt = now
+                    spawnBurst(mascotCenterX, mascotCenterY - mascotHitRadius * 0.65f, count = 2, speedScale = 0.5f)
+                }
+            }
+        }
 
         val tiltLerp = (dt * 7f).coerceAtMost(1f)
         if (settings.enableGyroParallax) {
@@ -273,6 +495,10 @@ class BreezeSceneRenderer(initialSettings: BreezeSettings) {
         val parallaxX = smoothTiltX * width * 0.07f + (0.5f - pageOffset) * width * 0.14f
         val parallaxY = smoothTiltY * height * 0.055f
 
+        val hour = if (settings.enableDayNightSync) Calendar.getInstance().get(Calendar.HOUR_OF_DAY) else 12
+        val isNightSync = settings.enableDayNightSync && (hour >= 20 || hour <= 5)
+        val isSunsetSync = settings.enableDayNightSync && (hour in 17..19)
+
         // 1. Base Gradient
         bgPaint.shader = LinearGradient(
             0f, 0f, width * 0.35f, height.toFloat(),
@@ -282,30 +508,308 @@ class BreezeSceneRenderer(initialSettings: BreezeSettings) {
         )
         canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), bgPaint)
 
+        // Optional Day/Night ambient tint overlay
+        if (isNightSync && !p.isDark) {
+            bgPaint.shader = null
+            bgPaint.color = Color.argb(62, 12, 22, 54)
+            canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), bgPaint)
+        } else if (isSunsetSync && !p.isDark) {
+            bgPaint.shader = null
+            bgPaint.color = Color.argb(34, 251, 146, 60)
+            canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), bgPaint)
+        }
+
+        // 1.5. Twinkling Starfield on Dark / Fantasy / Night-Synced scenes
+        if (settings.enableAmbientMagic && (p.isDark || isNightSync)) {
+            drawTwinklingStars(canvas, parallaxX, parallaxY)
+        }
+
         // 2. Breathing Aurora Orbs
         drawAuroraOrbs(canvas, p.orbColors, parallaxX, parallaxY)
 
-        // 3. Tech Perspective Cyber Grid + Radar Rings (for Tech themes) OR Wave Ribbons
+        // 2.5. Atmospheric Magic Layers (Northern Lights / Sunset Disc / Volumetric Tyndall Sunbeams / Meteors)
+        if (settings.enableAmbientMagic) {
+            when {
+                p.id == "aurora_prism" || p.id == "jelly_abyss" ->
+                    drawNorthernLightsCurtains(canvas, p.accentColor, p.secondaryAccent, parallaxX, parallaxY)
+                p.id == "golden_sunset" ->
+                    drawSunsetSunAndShimmer(canvas, parallaxX, parallaxY)
+                !p.isDark && !p.isTech ->
+                    drawVolumetricSunbeams(canvas, parallaxX)
+            }
+            updateAndDrawMeteors(canvas, dt, p.isDark || p.isFantasy || isNightSync)
+        }
+
+        // 3. Tech Perspective Cyber Grid + Radar Rings (for Tech themes) OR Kinetic Wave Ribbons
         if (p.isTech && settings.enableWaveRibbons) {
             drawTechPerspectiveGrid(canvas, p.accentColor, p.secondaryAccent, parallaxX, parallaxY)
         } else if (settings.enableWaveRibbons) {
             drawWaveRibbons(canvas, p.waveColor, parallaxX, parallaxY)
         }
 
-        // 4. Ambient Particles (+ Neural Network Laser Links & Fingertip Energy Beams!)
+        // 4. Ambient Particles (+ Neural Network Laser Links & Long-Press Orbital Vortex!)
         updateAndDrawParticles(canvas, dt * speed, parallaxX, parallaxY)
 
-        // 4.5. Interactive Live Cute Animal Mascot (eye-tracking, ear wiggle, tap jump & hearts!)
+        // 4.5. Interactive Live Cute Animal Mascot (6 animals incl. Fox + 4 petting moods!)
         if (p.mascot != AnimalMascot.NONE && settings.enableWaveRibbons) {
             updateAndDrawCuteMascot(canvas, p.mascot, dt, parallaxX, parallaxY)
         }
 
-        // 5. Touch Water Ripples OR Sci-Fi Segmented HUD Lock-On Shockwaves
+        // 5. Glowing Silk Finger Trail & Long-Press Charging Gravity Vortex
+        if (settings.enableSilkTrail) {
+            updateAndDrawSilkTrail(canvas, dt)
+            drawChargingVortex(canvas)
+        }
+
+        // 6. Touch Water Ripples / Cute Heart Ripples / Sci-Fi Segmented HUD Lock-On Shockwaves
         updateAndDrawRipples(canvas, dt)
 
-        // 6. Fingertip Burst / Trail Particles
+        // 7. Fingertip Burst / Trail Particles
         updateAndDrawBursts(canvas, dt)
     }
+
+    // ==================== Atmospheric Magic Layers ====================
+
+    private fun drawTwinklingStars(canvas: Canvas, px: Float, py: Float) {
+        particlePaint.style = Paint.Style.FILL
+        for (i in stars.indices) {
+            val st = stars[i]
+            val sx = (st.nx * width + px * st.depth * 0.45f + width) % width
+            val sy = (st.ny * height + py * st.depth * 0.35f + height) % height
+            val twinkle = 0.35f + 0.65f * (0.5f + 0.5f * sin(timeSec * st.twinkleSpeed + st.phase))
+            val a = (twinkle * 190f).toInt().coerceIn(20, 210)
+            particlePaint.color = Color.argb(a, 240, 249, 255)
+            canvas.drawCircle(sx, sy, st.size, particlePaint)
+            if (st.size > 3.6f && twinkle > 0.82f) {
+                strokePaint.strokeWidth = 1.1f
+                strokePaint.color = Color.argb((a * 0.65f).toInt(), 255, 255, 255)
+                val arm = st.size * 2.4f
+                canvas.drawLine(sx - arm, sy, sx + arm, sy, strokePaint)
+                canvas.drawLine(sx, sy - arm, sx, sy + arm, strokePaint)
+            }
+        }
+    }
+
+    private fun drawVolumetricSunbeams(canvas: Canvas, px: Float) {
+        val originX = width * 0.14f + px * 0.5f
+        val originY = -height * 0.08f
+        for (b in 0 until 4) {
+            val sway = sin(timeSec * (0.38f + b * 0.11f) + b * 1.3f) * width * 0.07f
+            val baseCenter = width * (0.24f + b * 0.23f) + sway + px * 0.8f
+            val spread = width * (0.11f + (b % 2) * 0.05f)
+            beamPath.reset()
+            beamPath.moveTo(originX, originY)
+            beamPath.lineTo(baseCenter - spread, height * 0.72f)
+            beamPath.lineTo(baseCenter + spread, height * 0.72f)
+            beamPath.close()
+
+            val alphaTop = 36 - b * 5
+            beamPaint.shader = LinearGradient(
+                originX, 0f, baseCenter, height * 0.68f,
+                intArrayOf(Color.argb(alphaTop, 255, 255, 255), Color.TRANSPARENT),
+                null,
+                Shader.TileMode.CLAMP
+            )
+            canvas.drawPath(beamPath, beamPaint)
+        }
+        beamPaint.shader = null
+    }
+
+    private fun drawNorthernLightsCurtains(canvas: Canvas, accent: Int, secondary: Int, px: Float, py: Float) {
+        val bands = 3
+        for (layer in 0 until bands) {
+            val col = if (layer % 2 == 0) accent else secondary
+            val cr = Color.red(col)
+            val cg = Color.green(col)
+            val cb = Color.blue(col)
+
+            wavePath.reset()
+            val topBase = height * (0.14f + layer * 0.07f) + py * 0.4f
+            val curtainHeight = height * (0.24f - layer * 0.03f)
+            val step = (width / 22f).coerceAtLeast(20f)
+            var x = 0f
+            wavePath.moveTo(0f, topBase)
+            while (x <= width + step) {
+                val y = topBase +
+                    sin(x * 0.0055f + timeSec * (0.7f + layer * 0.22f) + layer) * (height * 0.035f) +
+                    cos(x * 0.011f - timeSec * 0.48f + px * 0.003f) * (height * 0.018f)
+                wavePath.lineTo(x, y)
+                x += step
+            }
+            x = width.toFloat()
+            while (x >= -step) {
+                val y = topBase + curtainHeight +
+                    sin(x * 0.006f + timeSec * 0.6f + layer * 1.4f) * (height * 0.04f)
+                wavePath.lineTo(x, y)
+                x -= step
+            }
+            wavePath.close()
+
+            beamPaint.shader = LinearGradient(
+                0f, topBase - height * 0.04f, 0f, topBase + curtainHeight + height * 0.04f,
+                intArrayOf(
+                    Color.TRANSPARENT,
+                    Color.argb(62 - layer * 12, cr, cg, cb),
+                    Color.TRANSPARENT
+                ),
+                floatArrayOf(0f, 0.45f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            canvas.drawPath(wavePath, beamPaint)
+        }
+        beamPaint.shader = null
+    }
+
+    private fun drawSunsetSunAndShimmer(canvas: Canvas, px: Float, py: Float) {
+        val sunX = width * 0.5f + px * 0.55f
+        val sunY = height * 0.44f + py * 0.45f + sin(timeSec * 0.9f) * height * 0.008f
+        val sunR = min(width, height) * 0.16f * (1f + 0.03f * sin(timeSec * 1.5f))
+
+        // Outer sunset corona
+        orbPaint.shader = RadialGradient(
+            sunX, sunY, sunR * 2.4f,
+            intArrayOf(Color.argb(120, 251, 146, 60), Color.argb(45, 244, 63, 94), Color.TRANSPARENT),
+            floatArrayOf(0f, 0.52f, 1f),
+            Shader.TileMode.CLAMP
+        )
+        canvas.drawCircle(sunX, sunY, sunR * 2.4f, orbPaint)
+
+        // Glowing golden-coral sun disc
+        orbPaint.shader = LinearGradient(
+            sunX, sunY - sunR, sunX, sunY + sunR,
+            intArrayOf(Color.argb(235, 255, 251, 235), Color.argb(225, 253, 186, 116), Color.argb(210, 251, 113, 133)),
+            null,
+            Shader.TileMode.CLAMP
+        )
+        canvas.drawCircle(sunX, sunY, sunR, orbPaint)
+
+        // Shimmering water reflection bars below horizon
+        linePaint.strokeWidth = 3.5f
+        val horizon = height * 0.68f
+        for (i in 0 until 11) {
+            val t = i / 10f
+            val ry = horizon + t * t * (height * 0.25f)
+            val halfW = sunR * (0.35f + (1f - t) * 0.75f) * (0.8f + 0.25f * sin(timeSec * 3.1f + i * 1.2f))
+            val offset = sin(timeSec * 2.2f + i * 0.9f) * sunR * 0.18f
+            val alpha = ((1f - t * 0.75f) * 145f).toInt().coerceIn(25, 165)
+            linePaint.color = Color.argb(alpha, 255, 247, 237)
+            canvas.drawLine(sunX + offset - halfW, ry, sunX + offset + halfW, ry, linePaint)
+        }
+    }
+
+    private fun updateAndDrawMeteors(canvas: Canvas, dt: Float, autoSpawn: Boolean) {
+        if (autoSpawn) {
+            nextAutoMeteorIn -= dt
+            if (nextAutoMeteorIn <= 0f) {
+                nextAutoMeteorIn = 3.5f + Random.nextFloat() * 4.5f
+                spawnMeteor()
+            }
+        }
+        val it = meteors.iterator()
+        while (it.hasNext()) {
+            val m = it.next()
+            m.age += dt
+            if (m.age >= m.maxAge) {
+                it.remove()
+                continue
+            }
+            m.x += m.vx * dt
+            m.y += m.vy * dt
+            val t = m.age / m.maxAge
+            val alpha = (sin(t * PI.toFloat()) * 235f).toInt().coerceIn(0, 245)
+            val speedMag = sqrt(m.vx * m.vx + m.vy * m.vy).coerceAtLeast(1f)
+            val tx = m.x - (m.vx / speedMag) * m.length
+            val ty = m.y - (m.vy / speedMag) * m.length
+
+            linePaint.strokeWidth = 3.2f
+            linePaint.shader = LinearGradient(
+                tx, ty, m.x, m.y,
+                intArrayOf(Color.TRANSPARENT, Color.argb(alpha, 255, 255, 255)),
+                null,
+                Shader.TileMode.CLAMP
+            )
+            canvas.drawLine(tx, ty, m.x, m.y, linePaint)
+            linePaint.shader = null
+
+            particlePaint.style = Paint.Style.FILL
+            particlePaint.color = Color.argb(alpha, 255, 255, 255)
+            canvas.drawCircle(m.x, m.y, 3.6f, particlePaint)
+        }
+    }
+
+    // ==================== Glowing Silk Trail & Long-Press Vortex ====================
+
+    private fun updateAndDrawSilkTrail(canvas: Canvas, dt: Float) {
+        val it = trailNodes.iterator()
+        while (it.hasNext()) {
+            val n = it.next()
+            n.age += dt
+            if (n.age >= n.maxAge) it.remove()
+        }
+        if (trailNodes.size < 2) return
+
+        val accent = settings.preset.accentColor
+        val sec = settings.preset.secondaryAccent
+        for (i in 1 until trailNodes.size) {
+            val p0 = trailNodes[i - 1]
+            val p1 = trailNodes[i]
+            val life = (1f - p1.age / p1.maxAge).coerceIn(0f, 1f)
+            val w = (life * 14f).coerceAtLeast(1.5f)
+            val aOuter = (life * life * 150f).toInt().coerceIn(0, 170)
+            val aCore = (life * life * 230f).toInt().coerceIn(0, 240)
+
+            trailPaint.strokeWidth = w * 1.65f
+            trailPaint.color = Color.argb(aOuter, Color.red(accent), Color.green(accent), Color.blue(accent))
+            canvas.drawLine(p0.x, p0.y, p1.x, p1.y, trailPaint)
+
+            trailPaint.strokeWidth = w * 0.55f
+            trailPaint.color = if (settings.preset.isDark) {
+                Color.argb(aCore, 255, 255, 255)
+            } else {
+                Color.argb(aCore, Color.red(sec), Color.green(sec), Color.blue(sec))
+            }
+            canvas.drawLine(p0.x, p0.y, p1.x, p1.y, trailPaint)
+        }
+    }
+
+    private fun drawChargingVortex(canvas: Canvas) {
+        if (!touchActive || touchHoldSec < 0.26f) return
+        val power = ((touchHoldSec - 0.26f) / 0.80f).coerceIn(0f, 1f)
+        val accent = settings.preset.accentColor
+        val sec = settings.preset.secondaryAccent
+        val baseR = 46f + power * 105f
+        val spin = timeSec * (180f + 220f * power)
+
+        // Pulsing soft energy core
+        orbPaint.shader = RadialGradient(
+            touchX, touchY, baseR * 1.35f,
+            intArrayOf(
+                Color.argb((85 * power).toInt(), Color.red(accent), Color.green(accent), Color.blue(accent)),
+                Color.TRANSPARENT
+            ),
+            null,
+            Shader.TileMode.CLAMP
+        )
+        canvas.drawCircle(touchX, touchY, baseR * 1.35f, orbPaint)
+
+        // Swirling dual orbital arcs
+        strokePaint.strokeWidth = 2.6f + power * 2.4f
+        arcRect.set(touchX - baseR, touchY - baseR, touchX + baseR, touchY + baseR)
+        strokePaint.color = Color.argb((210 * power).toInt(), Color.red(accent), Color.green(accent), Color.blue(accent))
+        for (k in 0 until 3) {
+            canvas.drawArc(arcRect, spin + k * 120f, 68f, false, strokePaint)
+        }
+
+        val innerR = baseR * 0.64f
+        arcRect.set(touchX - innerR, touchY - innerR, touchX + innerR, touchY + innerR)
+        strokePaint.strokeWidth = 2.0f + power * 1.6f
+        strokePaint.color = Color.argb((220 * power).toInt(), Color.red(sec), Color.green(sec), Color.blue(sec))
+        for (k in 0 until 3) {
+            canvas.drawArc(arcRect, -spin * 1.3f + k * 120f, 54f, false, strokePaint)
+        }
+    }
+
+    // ==================== Core Layers ====================
 
     private fun drawAuroraOrbs(canvas: Canvas, colors: IntArray, px: Float, py: Float) {
         val minDim = min(width, height).toFloat()
@@ -338,7 +842,6 @@ class BreezeSceneRenderer(initialSettings: BreezeSettings) {
         val g = Color.green(accent)
         val b = Color.blue(accent)
 
-        // Perspective radiating floor lines
         gridPaint.strokeWidth = 1.6f
         gridPaint.color = Color.argb(46, r, g, b)
         val cols = 10
@@ -347,7 +850,6 @@ class BreezeSceneRenderer(initialSettings: BreezeSettings) {
             canvas.drawLine(vanishX + i * 14f, horizonY, bottomX, height.toFloat(), gridPaint)
         }
 
-        // Moving horizontal scan depth lines
         val rows = 9
         val scroll = (timeSec * 0.55f) % 1f
         for (j in 0 until rows) {
@@ -359,7 +861,6 @@ class BreezeSceneRenderer(initialSettings: BreezeSettings) {
             canvas.drawLine(0f, y, width.toFloat(), y, gridPaint)
         }
 
-        // Subtle pulsing holographic radar rings in upper center
         val cx = width * 0.5f + px * 0.35f
         val cy = height * 0.36f + py * 0.35f
         val baseR = min(width, height) * 0.28f
@@ -369,7 +870,6 @@ class BreezeSceneRenderer(initialSettings: BreezeSettings) {
         gridPaint.color = Color.argb(pulseAlpha, Color.red(secondary), Color.green(secondary), Color.blue(secondary))
         canvas.drawCircle(cx, cy, pulseR, gridPaint)
 
-        // Rotating segmented arc ring
         arcRect.set(cx - baseR, cy - baseR, cx + baseR, cy + baseR)
         gridPaint.strokeWidth = 2f
         gridPaint.color = Color.argb(38, r, g, b)
@@ -379,12 +879,13 @@ class BreezeSceneRenderer(initialSettings: BreezeSettings) {
     }
 
     private fun drawWaveRibbons(canvas: Canvas, baseWaveColor: Int, px: Float, py: Float) {
-        for (layer in 0 until 2) {
+        val impulseBoost = 1f + waveImpulse * 0.65f
+        for (layer in 0 until 3) {
             wavePath.reset()
-            val baseY = height * (0.76f + layer * 0.08f) + py * (0.35f + layer * 0.25f)
-            val amp = height * (0.032f - layer * 0.008f)
-            val freq = (2.2f + layer * 0.9f) * PI.toFloat() / width
-            val phase = timeSec * (0.85f + layer * 0.35f) + layer * 2.1f + px * 0.004f
+            val baseY = height * (0.73f + layer * 0.065f) + py * (0.30f + layer * 0.22f)
+            val amp = height * (0.030f - layer * 0.006f) * impulseBoost
+            val freq = (2.0f + layer * 0.85f) * PI.toFloat() / width
+            val phase = timeSec * (0.82f + layer * 0.32f) + layer * 1.9f + px * 0.004f
 
             wavePath.moveTo(0f, height.toFloat())
             var x = 0f
@@ -397,7 +898,11 @@ class BreezeSceneRenderer(initialSettings: BreezeSettings) {
             wavePath.lineTo(width.toFloat(), height.toFloat())
             wavePath.close()
 
-            val alphaMul = if (layer == 0) 0.55f else 0.85f
+            val alphaMul = when (layer) {
+                0 -> 0.42f
+                1 -> 0.68f
+                else -> 0.92f
+            }
             val a = ((Color.alpha(baseWaveColor) * alphaMul).toInt()).coerceIn(10, 255)
             wavePaint.color = Color.argb(a, Color.red(baseWaveColor), Color.green(baseWaveColor), Color.blue(baseWaveColor))
             canvas.drawPath(wavePath, wavePaint)
@@ -411,34 +916,57 @@ class BreezeSceneRenderer(initialSettings: BreezeSettings) {
         val secCol = settings.preset.secondaryAccent
         val isFalling = style == ParticleStyle.PETALS || style == ParticleStyle.LEAVES || style == ParticleStyle.DATA_STREAM
         val isHorizontal = style == ParticleStyle.MINI_FISH
+        val vortexActive = touchActive && settings.enableSilkTrail && touchHoldSec >= 0.28f
+        val vortexPower = if (vortexActive) ((touchHoldSec - 0.28f) / 0.80f).coerceIn(0f, 1f) else 0f
 
         val drawXs = FloatArray(particles.size)
         val drawYs = FloatArray(particles.size)
 
         for (i in particles.indices) {
             val pt = particles[i]
-            val sway = if (style == ParticleStyle.DATA_STREAM || style == ParticleStyle.NEURAL_NET || isHorizontal) 0f
-            else sin(timeSec * 1.4f + pt.phase) * 26f
-            val fishBob = if (isHorizontal) sin(timeSec * 3.2f + pt.phase) * 24f else 0f
+            val sway = when (style) {
+                ParticleStyle.DATA_STREAM, ParticleStyle.NEURAL_NET, ParticleStyle.MINI_FISH -> 0f
+                ParticleStyle.JELLYFISH -> sin(timeSec * 1.1f + pt.phase) * 18f
+                ParticleStyle.FIREFLIES -> sin(timeSec * 1.9f + pt.phase) * 34f
+                else -> sin(timeSec * 1.4f + pt.phase) * 26f
+            }
+            val verticalPulse = when (style) {
+                ParticleStyle.MINI_FISH -> sin(timeSec * 3.2f + pt.phase) * 24f
+                ParticleStyle.JELLYFISH -> -abs(sin(timeSec * 2.8f + pt.phase)) * 26f
+                else -> 0f
+            }
 
             pt.x += (pt.vx + sway) * dt
-            pt.y += (pt.vy + fishBob) * dt
+            pt.y += (pt.vy + verticalPulse) * dt
             if (isHorizontal) {
                 pt.rotation = if (pt.vx >= 0f) 0f else 180f
+            } else if (style == ParticleStyle.JELLYFISH) {
+                pt.rotation = sin(timeSec * 1.4f + pt.phase) * 9f
             } else {
                 pt.rotation += pt.rotSpeed * dt
             }
 
-            // Interactive touch physics: Neural Net attracts gently toward finger, others fluidly part around finger!
+            // Interactive touch physics:
+            // - Long-press Vortex swirls particles into a luminous orbit around your finger!
+            // - Quick drag gently parts particles (or attracts Neural Net nodes)
             if (touchActive) {
                 val dx = pt.x - touchX
                 val dy = pt.y - touchY
                 val distSq = dx * dx + dy * dy
-                val range = 300f
+                val range = if (vortexActive) 460f else 300f
                 if (distSq in 1f..(range * range)) {
                     val dist = sqrt(distSq)
                     val factor = (range - dist) / range
-                    if (style == ParticleStyle.NEURAL_NET && dist > 65f) {
+                    if (vortexActive) {
+                        val nx = dx / dist
+                        val ny = dy / dist
+                        // Tangential orbital swirl + inward centripetal pull toward orbit ring (r ~ 85px)
+                        val orbitTarget = 82f
+                        val radialPull = ((dist - orbitTarget) / range) * 380f * (0.4f + vortexPower) * dt
+                        val swirlSpeed = factor * 420f * (0.45f + vortexPower) * dt
+                        pt.x += (-nx * radialPull) + (-ny * swirlSpeed)
+                        pt.y += (-ny * radialPull) + (nx * swirlSpeed)
+                    } else if (style == ParticleStyle.NEURAL_NET && dist > 65f) {
                         val pull = factor * 95f * dt
                         pt.x -= (dx / dist) * pull
                         pt.y -= (dy / dist) * pull
@@ -464,13 +992,13 @@ class BreezeSceneRenderer(initialSettings: BreezeSettings) {
                 if (pt.y < -40f) pt.y = height + 30f
                 if (pt.y > height + 40f) pt.y = -30f
             } else {
-                if (isFalling && pt.y > height + 60f) {
+                if (isFalling && pt.y > height + 70f) {
                     particles[i] = randomParticle(randomY = false)
-                } else if (!isFalling && pt.y < -60f) {
+                } else if (!isFalling && pt.y < -70f) {
                     particles[i] = randomParticle(randomY = false)
                 }
-                if (pt.x < -50f) pt.x = width + 40f
-                if (pt.x > width + 50f) pt.x = -40f
+                if (pt.x < -55f) pt.x = width + 45f
+                if (pt.x > width + 55f) pt.x = -45f
             }
 
             drawXs[i] = particles[i].x + px * particles[i].depth * 0.65f
@@ -499,7 +1027,6 @@ class BreezeSceneRenderer(initialSettings: BreezeSettings) {
                         canvas.drawLine(x1, y1, drawXs[j], drawYs[j], linePaint)
                     }
                 }
-                // Snap bright energy beam directly to active fingertip!
                 if (touchActive) {
                     val dx = x1 - touchX
                     val dy = y1 - touchY
@@ -520,7 +1047,19 @@ class BreezeSceneRenderer(initialSettings: BreezeSettings) {
         for (i in particles.indices) {
             val pt = particles[i]
             val alphaInt = (pt.alpha * 255f).toInt().coerceIn(25, 245)
-            drawStyledParticle(canvas, style, drawXs[i], drawYs[i], pt.radius * pt.depth, pt.rotation, alphaInt, baseCol, accentCol)
+            drawStyledParticle(
+                canvas = canvas,
+                style = style,
+                x = drawXs[i],
+                y = drawYs[i],
+                radius = pt.radius * pt.depth,
+                rotation = pt.rotation,
+                phase = pt.phase,
+                alpha = alphaInt,
+                baseColor = baseCol,
+                accentColor = accentCol,
+                secondaryColor = secCol
+            )
         }
     }
 
@@ -528,6 +1067,7 @@ class BreezeSceneRenderer(initialSettings: BreezeSettings) {
         val accent = settings.preset.accentColor
         val secondary = settings.preset.secondaryAccent
         val isTech = settings.preset.isTech
+        val isFantasy = settings.preset.isFantasy
         val it = ripples.iterator()
         while (it.hasNext()) {
             val r = it.next()
@@ -542,7 +1082,6 @@ class BreezeSceneRenderer(initialSettings: BreezeSettings) {
             val alpha = ((1f - t).pow(1.5f) * 215f).toInt().coerceIn(0, 255)
 
             if (isTech) {
-                // Sci-Fi Rotating Segmented HUD Lock-On Shockwave!
                 strokePaint.strokeWidth = (1f - t) * 5.5f + 1.5f
                 strokePaint.color = Color.argb(alpha, Color.red(accent), Color.green(accent), Color.blue(accent))
                 arcRect.set(r.x - rad, r.y - rad, r.x + rad, r.y + rad)
@@ -551,13 +1090,11 @@ class BreezeSceneRenderer(initialSettings: BreezeSettings) {
                     canvas.drawArc(arcRect, rot + seg * 90f, 52f, false, strokePaint)
                 }
 
-                // Inner secondary neon pulse ring
                 val innerRad = (rad * 0.66f).coerceAtLeast(10f)
                 strokePaint.strokeWidth = (1f - t) * 3.5f + 1f
                 strokePaint.color = Color.argb((alpha * 0.9f).toInt(), Color.red(secondary), Color.green(secondary), Color.blue(secondary))
                 canvas.drawCircle(r.x, r.y, innerRad, strokePaint)
 
-                // Crisp central lock-on reticle cross ticks
                 if (t < 0.45f) {
                     val tick = 14f + eased * 24f
                     val ta = ((1f - t / 0.45f) * 220f).toInt().coerceIn(0, 255)
@@ -569,7 +1106,6 @@ class BreezeSceneRenderer(initialSettings: BreezeSettings) {
                     canvas.drawLine(r.x, r.y + tick * 0.45f, r.x, r.y + tick, strokePaint)
                 }
             } else {
-                // Organic Translucent Glass Water Ripple
                 strokePaint.strokeWidth = (1f - t) * 7f + 1.5f
                 strokePaint.color = Color.argb(alpha, Color.red(accent), Color.green(accent), Color.blue(accent))
                 canvas.drawCircle(r.x, r.y, rad, strokePaint)
@@ -579,7 +1115,6 @@ class BreezeSceneRenderer(initialSettings: BreezeSettings) {
                 strokePaint.color = Color.argb((alpha * 0.85f).toInt(), 255, 255, 255)
                 canvas.drawCircle(r.x, r.y, innerRad, strokePaint)
 
-                // On Cute Pet themes, orbit 4 tiny pastel hearts along the expanding ripple!
                 if (settings.preset.isCute && alpha > 25) {
                     val heartR = (10f + (1f - t) * 8f)
                     for (k in 0 until 4) {
@@ -587,6 +1122,15 @@ class BreezeSceneRenderer(initialSettings: BreezeSettings) {
                         val hx = r.x + cos(ang) * rad
                         val hy = r.y + sin(ang) * rad
                         drawHeartShape(canvas, hx, hy, heartR, 0f, alpha, secondary)
+                    }
+                } else if (isFantasy && alpha > 25) {
+                    // Orbiting 6-point stardust sparkles along expanding dream ripple!
+                    val starR = 9f + (1f - t) * 8f
+                    for (k in 0 until 5) {
+                        val ang = -t * 1.8f + k * (2f * PI.toFloat() / 5f)
+                        val sx = r.x + cos(ang) * rad
+                        val sy = r.y + sin(ang) * rad
+                        drawFourPointStar(canvas, sx, sy, starR, t * 90f, alpha, secondary)
                     }
                 }
             }
@@ -597,6 +1141,7 @@ class BreezeSceneRenderer(initialSettings: BreezeSettings) {
         val style = settings.particleStyle
         val baseCol = settings.preset.particleColor
         val accentCol = settings.preset.accentColor
+        val secCol = settings.preset.secondaryAccent
         val it = bursts.iterator()
         while (it.hasNext()) {
             val b = it.next()
@@ -607,15 +1152,30 @@ class BreezeSceneRenderer(initialSettings: BreezeSettings) {
             }
             val drag = (1f - dt * 2.2f).coerceAtLeast(0.5f)
             b.vx *= drag
-            b.vy = b.vy * drag + (if (settings.preset.isTech) 0f else 45f * dt)
+            b.vy = b.vy * drag + (if (settings.preset.isTech || settings.preset.isFantasy) -12f * dt else 45f * dt)
             b.x += b.vx * dt
             b.y += b.vy * dt
             b.rotation += b.rotSpeed * dt
 
             val life = 1f - (b.age / b.maxAge)
             val alpha = (life * life * 240f).toInt().coerceIn(0, 255)
-            val burstStyle = if (style == ParticleStyle.DATA_STREAM) ParticleStyle.SPARKLES else style
-            drawStyledParticle(canvas, burstStyle, b.x, b.y, b.radius * (0.4f + 0.6f * life), b.rotation, alpha, baseCol, accentCol)
+            val burstStyle = when (style) {
+                ParticleStyle.DATA_STREAM, ParticleStyle.JELLYFISH -> ParticleStyle.SPARKLES
+                else -> style
+            }
+            drawStyledParticle(
+                canvas = canvas,
+                style = burstStyle,
+                x = b.x,
+                y = b.y,
+                radius = b.radius * (0.4f + 0.6f * life),
+                rotation = b.rotation,
+                phase = 0f,
+                alpha = alpha,
+                baseColor = baseCol,
+                accentColor = accentCol,
+                secondaryColor = secCol
+            )
         }
     }
 
@@ -626,9 +1186,11 @@ class BreezeSceneRenderer(initialSettings: BreezeSettings) {
         y: Float,
         radius: Float,
         rotation: Float,
+        phase: Float,
         alpha: Int,
         baseColor: Int,
-        accentColor: Int
+        accentColor: Int,
+        secondaryColor: Int
     ) {
         when (style) {
             ParticleStyle.BUBBLES -> {
@@ -660,22 +1222,7 @@ class BreezeSceneRenderer(initialSettings: BreezeSettings) {
             }
 
             ParticleStyle.SPARKLES -> {
-                canvas.save()
-                canvas.translate(x, y)
-                canvas.rotate(rotation * 0.25f)
-                shapePath.reset()
-                val r = radius * 1.15f
-                val inner = r * 0.26f
-                shapePath.moveTo(0f, -r)
-                shapePath.quadTo(inner, -inner, r, 0f)
-                shapePath.quadTo(inner, inner, 0f, r)
-                shapePath.quadTo(-inner, inner, -r, 0f)
-                shapePath.quadTo(-inner, -inner, 0f, -r)
-                shapePath.close()
-                particlePaint.style = Paint.Style.FILL
-                particlePaint.color = Color.argb(alpha, Color.red(baseColor), Color.green(baseColor), Color.blue(baseColor))
-                canvas.drawPath(shapePath, particlePaint)
-                canvas.restore()
+                drawFourPointStar(canvas, x, y, radius * 1.15f, rotation * 0.25f, alpha, baseColor)
             }
 
             ParticleStyle.LEAVES -> {
@@ -693,8 +1240,61 @@ class BreezeSceneRenderer(initialSettings: BreezeSettings) {
                 canvas.restore()
             }
 
+            ParticleStyle.JELLYFISH -> {
+                canvas.save()
+                canvas.translate(x, y)
+                canvas.rotate(rotation)
+                val pulse = sin(timeSec * 2.8f + phase)
+                val domeW = radius * (1.05f - 0.14f * pulse)
+                val domeH = radius * (0.85f + 0.14f * pulse)
+
+                // Soft outer bioluminescent aura
+                particlePaint.style = Paint.Style.FILL
+                particlePaint.color = Color.argb((alpha * 0.22f).toInt(), Color.red(secondaryColor), Color.green(secondaryColor), Color.blue(secondaryColor))
+                canvas.drawCircle(0f, 0f, radius * 1.6f, particlePaint)
+
+                // 4 graceful sine-wave trailing tentacles
+                strokePaint.strokeWidth = (radius * 0.10f).coerceIn(1.3f, 3.0f)
+                strokePaint.color = Color.argb((alpha * 0.72f).toInt(), Color.red(secondaryColor), Color.green(secondaryColor), Color.blue(secondaryColor))
+                for (tIdx in 0 until 4) {
+                    val startX = (-0.54f + tIdx * 0.36f) * domeW
+                    val wave1 = sin(timeSec * 4.2f + phase + tIdx) * radius * 0.28f
+                    val wave2 = cos(timeSec * 3.5f + phase + tIdx) * radius * 0.36f
+                    shapePath.reset()
+                    shapePath.moveTo(startX, domeH * 0.15f)
+                    shapePath.quadTo(startX + wave1, domeH * 0.95f, startX + wave2, domeH * 1.85f)
+                    canvas.drawPath(shapePath, strokePaint)
+                }
+
+                // Translucent pulsing jellyfish bell dome
+                mascotRect.set(-domeW, -domeH, domeW, domeH * 0.65f)
+                particlePaint.color = Color.argb((alpha * 0.58f).toInt(), Color.red(baseColor), Color.green(baseColor), Color.blue(baseColor))
+                canvas.drawArc(mascotRect, 180f, 180f, true, particlePaint)
+
+                // Glowing inner core + rim highlight
+                particlePaint.color = Color.argb((alpha * 0.75f).toInt(), 255, 255, 255)
+                canvas.drawOval(RectF(-domeW * 0.45f, -domeH * 0.55f, domeW * 0.45f, -domeH * 0.08f), particlePaint)
+                strokePaint.strokeWidth = (radius * 0.11f).coerceIn(1.4f, 2.8f)
+                strokePaint.color = Color.argb(alpha, 255, 255, 255)
+                canvas.drawArc(mascotRect, 185f, 170f, false, strokePaint)
+                canvas.restore()
+            }
+
+            ParticleStyle.FIREFLIES -> {
+                val glowPulse = 0.72f + 0.28f * sin(timeSec * 3.6f + phase)
+                val glowR = radius * (2.6f + 0.8f * glowPulse)
+                val aGlow = (alpha * glowPulse).toInt().coerceIn(20, 245)
+
+                particlePaint.style = Paint.Style.FILL
+                particlePaint.color = Color.argb((aGlow * 0.18f).toInt(), Color.red(accentColor), Color.green(accentColor), Color.blue(accentColor))
+                canvas.drawCircle(x, y, glowR, particlePaint)
+                particlePaint.color = Color.argb((aGlow * 0.42f).toInt(), Color.red(baseColor), Color.green(baseColor), Color.blue(baseColor))
+                canvas.drawCircle(x, y, radius * 1.35f, particlePaint)
+                particlePaint.color = Color.argb(aGlow, 255, 252, 235)
+                canvas.drawCircle(x, y, radius * 0.62f, particlePaint)
+            }
+
             ParticleStyle.NEURAL_NET -> {
-                // Soft outer neon halo + crisp bright core node
                 particlePaint.style = Paint.Style.FILL
                 particlePaint.color = Color.argb((alpha * 0.35f).toInt(), Color.red(accentColor), Color.green(accentColor), Color.blue(accentColor))
                 canvas.drawCircle(x, y, radius * 2.2f, particlePaint)
@@ -703,7 +1303,6 @@ class BreezeSceneRenderer(initialSettings: BreezeSettings) {
             }
 
             ParticleStyle.DATA_STREAM -> {
-                // Luminous cyber vertical data streak with bright leading node
                 val tailLen = radius * 22f
                 linePaint.strokeWidth = radius.coerceIn(2f, 5.5f)
                 linePaint.shader = LinearGradient(
@@ -746,10 +1345,8 @@ class BreezeSceneRenderer(initialSettings: BreezeSettings) {
                 canvas.rotate(rotation * 0.45f)
                 particlePaint.style = Paint.Style.FILL
                 particlePaint.color = Color.argb((alpha * 0.85f).toInt(), Color.red(baseColor), Color.green(baseColor), Color.blue(baseColor))
-                // Main plump paw pad
                 mascotRect.set(-radius * 0.65f, -radius * 0.12f, radius * 0.65f, radius * 0.88f)
                 canvas.drawOval(mascotRect, particlePaint)
-                // Four adorable toe beans
                 val toes = arrayOf(
                     floatArrayOf(-radius * 0.66f, -radius * 0.36f, radius * 0.26f),
                     floatArrayOf(-radius * 0.24f, -radius * 0.64f, radius * 0.28f),
@@ -775,22 +1372,45 @@ class BreezeSceneRenderer(initialSettings: BreezeSettings) {
                 val wag = sin(timeSec * 8f + x * 0.03f) * radius * 0.18f
                 particlePaint.style = Paint.Style.FILL
                 particlePaint.color = Color.argb((alpha * 0.86f).toInt(), Color.red(baseColor), Color.green(baseColor), Color.blue(baseColor))
-                // Plump fish body
                 mascotRect.set(-radius * 0.85f, -radius * 0.56f, radius * 0.95f, radius * 0.56f)
                 canvas.drawOval(mascotRect, particlePaint)
-                // Swishing tail triangle
                 shapePath.reset()
                 shapePath.moveTo(-radius * 0.68f, 0f)
                 shapePath.lineTo(-radius * 1.48f, -radius * 0.52f + wag)
                 shapePath.lineTo(-radius * 1.48f, radius * 0.52f + wag)
                 shapePath.close()
                 canvas.drawPath(shapePath, particlePaint)
-                // Sparkling white eye dot
                 particlePaint.color = Color.argb(alpha, 255, 255, 255)
                 canvas.drawCircle(radius * 0.45f, -radius * 0.12f, radius * 0.16f, particlePaint)
                 canvas.restore()
             }
         }
+    }
+
+    private fun drawFourPointStar(
+        canvas: Canvas,
+        x: Float,
+        y: Float,
+        r: Float,
+        rotDeg: Float,
+        alpha: Int,
+        color: Int
+    ) {
+        canvas.save()
+        canvas.translate(x, y)
+        canvas.rotate(rotDeg)
+        shapePath.reset()
+        val inner = r * 0.26f
+        shapePath.moveTo(0f, -r)
+        shapePath.quadTo(inner, -inner, r, 0f)
+        shapePath.quadTo(inner, inner, 0f, r)
+        shapePath.quadTo(-inner, inner, -r, 0f)
+        shapePath.quadTo(-inner, -inner, 0f, -r)
+        shapePath.close()
+        particlePaint.style = Paint.Style.FILL
+        particlePaint.color = Color.argb(alpha, Color.red(color), Color.green(color), Color.blue(color))
+        canvas.drawPath(shapePath, particlePaint)
+        canvas.restore()
     }
 
     private fun drawHeartShape(
@@ -814,13 +1434,31 @@ class BreezeSceneRenderer(initialSettings: BreezeSettings) {
         particlePaint.style = Paint.Style.FILL
         particlePaint.color = Color.argb(alpha, Color.red(color), Color.green(color), Color.blue(color))
         canvas.drawPath(shapePath, particlePaint)
-        // Soft glossy dot
         particlePaint.color = Color.argb((alpha * 0.65f).toInt(), 255, 255, 255)
         canvas.drawCircle(-r * 0.34f, -r * 0.22f, r * 0.17f, particlePaint)
         canvas.restore()
     }
 
-    // ==================== Interactive Cute Animal Mascot Engine ====================
+    private fun drawMusicNoteShape(
+        canvas: Canvas,
+        x: Float,
+        y: Float,
+        size: Float,
+        alpha: Int,
+        color: Int
+    ) {
+        canvas.save()
+        canvas.translate(x, y)
+        mascotPaint.color = Color.argb(alpha, Color.red(color), Color.green(color), Color.blue(color))
+        mascotStroke.color = mascotPaint.color
+        mascotStroke.strokeWidth = size * 0.18f
+        canvas.drawCircle(-size * 0.22f, size * 0.35f, size * 0.28f, mascotPaint)
+        canvas.drawLine(0f, size * 0.32f, 0f, -size * 0.52f, mascotStroke)
+        canvas.drawLine(0f, -size * 0.52f, size * 0.42f, -size * 0.30f, mascotStroke)
+        canvas.restore()
+    }
+
+    // ==================== Interactive Cute Animal Mascot Engine (6 Mascots + 4 Moods!) ====================
 
     private fun updateAndDrawCuteMascot(
         canvas: Canvas,
@@ -840,51 +1478,73 @@ class BreezeSceneRenderer(initialSettings: BreezeSettings) {
 
         val targetLX = if (touchActive) ((touchX - baseX) / (width * 0.45f)).coerceIn(-1f, 1f) else sin(timeSec * 0.7f) * 0.25f
         val targetLY = if (touchActive) ((touchY - baseY) / (height * 0.45f)).coerceIn(-1f, 1f) else cos(timeSec * 0.55f) * 0.18f
-        val lookLerp = (dt * 8f).coerceAtMost(1f)
+        val lookLerp = (dt * 8.5f).coerceAtMost(1f)
         mascotLookX += (targetLX - mascotLookX) * lookLerp
         mascotLookY += (targetLY - mascotLookY) * lookLerp
 
         val breath = sin(timeSec * 2.2f)
         val happyWave = if (mascotHappyTimer > 0f) sin(mascotHappyTimer * 14f).absoluteValue * (mascotHappyTimer.coerceAtMost(1f)) else 0f
-        val jumpOffset = -happyWave * unit * 0.34f
+        val jumpOffset = -happyWave * unit * 0.36f
         val floatY = breath * unit * 0.09f + jumpOffset
-        val floatX = if (mascot == AnimalMascot.WHALE) sin(timeSec * 0.85f) * unit * 0.38f else mascotLookX * unit * 0.12f
+        val floatX = if (mascot == AnimalMascot.WHALE) sin(timeSec * 0.85f) * unit * 0.38f else mascotLookX * unit * 0.14f
 
         val cx = baseX + floatX
         val cy = baseY + floatY
+        mascotCenterX = cx
+        mascotCenterY = cy
+        mascotHitRadius = unit * 1.25f
+
         val sx = 1f + breath * 0.025f - happyWave * 0.05f
-        val sy = 1f - breath * 0.025f + happyWave * 0.08f
-        val tiltDeg = mascotLookX * 6.5f + sin(timeSec * 1.4f) * 2.2f
+        val sy = 1f - breath * 0.025f + happyWave * 0.085f
+        val moodSpinWiggle = if (mascotHappyTimer > 0.1f && mascotMood == 3) sin(mascotHappyTimer * 18f) * 16f else 0f
+        val tiltDeg = mascotLookX * 6.8f + sin(timeSec * 1.4f) * 2.2f + moodSpinWiggle
 
         val isHappy = mascotHappyTimer > 0.12f
+        val isStarryEyes = isHappy && mascotMood == 2
         val blinkPhase = timeSec % 3.6f
         val isBlinking = !isHappy && (blinkPhase > 3.44f)
 
         canvas.save()
         canvas.translate(cx, cy)
 
-        // Soft glowing cloud halo behind mascot so it pops cleanly on both light & dark walls
-        mascotPaint.color = if (settings.preset.isDark) Color.argb(42, 125, 211, 252) else Color.argb(125, 255, 255, 255)
-        canvas.drawCircle(0f, unit * 0.08f, unit * 1.24f, mascotPaint)
+        // Soft glowing cloud halo behind mascot
+        mascotPaint.color = if (settings.preset.isDark) Color.argb(46, 125, 211, 252) else Color.argb(130, 255, 255, 255)
+        canvas.drawCircle(0f, unit * 0.08f, unit * 1.25f, mascotPaint)
 
-        // Floating celebratory hearts above mascot when tapped!
+        // Multi-mood floating emotes above mascot when petted!
         if (mascotHappyTimer > 0.05f) {
-            val p = 1f - (mascotHappyTimer / 1.45f).coerceIn(0f, 1f)
-            val ha = ((1f - p * 0.85f) * 235f).toInt().coerceIn(0, 240)
-            val heartCol = settings.preset.secondaryAccent
-            drawHeartShape(canvas, -unit * 0.72f, -unit * (0.92f + p * 0.45f), unit * 0.17f, -15f, ha, heartCol)
-            drawHeartShape(canvas, unit * 0.75f, -unit * (0.82f + p * 0.55f), unit * 0.15f, 16f, ha, settings.preset.accentColor)
-            drawHeartShape(canvas, 0f, -unit * (1.22f + p * 0.38f), unit * 0.19f, 0f, ha, heartCol)
+            val prog = 1f - (mascotHappyTimer / 1.55f).coerceIn(0f, 1f)
+            val ha = ((1f - prog * 0.85f) * 235f).toInt().coerceIn(0, 240)
+            val c1 = settings.preset.secondaryAccent
+            val c2 = settings.preset.accentColor
+            when (mascotMood) {
+                1 -> {
+                    drawMusicNoteShape(canvas, -unit * 0.75f, -unit * (0.90f + prog * 0.48f), unit * 0.24f, ha, c1)
+                    drawMusicNoteShape(canvas, unit * 0.76f, -unit * (0.82f + prog * 0.56f), unit * 0.22f, ha, c2)
+                    drawHeartShape(canvas, 0f, -unit * (1.20f + prog * 0.35f), unit * 0.16f, 0f, ha, c1)
+                }
+                2, 3 -> {
+                    drawFourPointStar(canvas, -unit * 0.76f, -unit * (0.92f + prog * 0.45f), unit * 0.22f, prog * 90f, ha, c1)
+                    drawFourPointStar(canvas, unit * 0.78f, -unit * (0.84f + prog * 0.52f), unit * 0.20f, -prog * 90f, ha, c2)
+                    drawHeartShape(canvas, 0f, -unit * (1.22f + prog * 0.38f), unit * 0.18f, 0f, ha, c1)
+                }
+                else -> {
+                    drawHeartShape(canvas, -unit * 0.72f, -unit * (0.92f + prog * 0.45f), unit * 0.17f, -15f, ha, c1)
+                    drawHeartShape(canvas, unit * 0.75f, -unit * (0.82f + prog * 0.55f), unit * 0.15f, 16f, ha, c2)
+                    drawHeartShape(canvas, 0f, -unit * (1.22f + prog * 0.38f), unit * 0.19f, 0f, ha, c1)
+                }
+            }
         }
 
         canvas.rotate(tiltDeg)
         canvas.scale(sx, sy)
 
         when (mascot) {
-            AnimalMascot.CAT -> drawCuteCat(canvas, unit, isBlinking, isHappy)
-            AnimalMascot.SHIBA -> drawCuteShiba(canvas, unit, isBlinking, isHappy)
-            AnimalMascot.BUNNY -> drawCuteBunny(canvas, unit, isBlinking, isHappy)
-            AnimalMascot.PANDA -> drawCutePanda(canvas, unit, isBlinking, isHappy)
+            AnimalMascot.CAT -> drawCuteCat(canvas, unit, isBlinking, isHappy, isStarryEyes)
+            AnimalMascot.SHIBA -> drawCuteShiba(canvas, unit, isBlinking, isHappy, isStarryEyes)
+            AnimalMascot.BUNNY -> drawCuteBunny(canvas, unit, isBlinking, isHappy, isStarryEyes)
+            AnimalMascot.PANDA -> drawCutePanda(canvas, unit, isBlinking, isHappy, isStarryEyes)
+            AnimalMascot.FOX -> drawCuteFox(canvas, unit, isBlinking, isHappy, isStarryEyes)
             AnimalMascot.WHALE -> drawCuteWhale(canvas, unit, isBlinking, isHappy)
             AnimalMascot.NONE -> Unit
         }
@@ -899,12 +1559,20 @@ class BreezeSceneRenderer(initialSettings: BreezeSettings) {
         eyeRadius: Float,
         isBlinking: Boolean,
         isHappy: Boolean,
+        isStarryEyes: Boolean = false,
         eyeColor: Int = Color.parseColor("#2B1F24")
     ) {
         val lx = mascotLookX * eyeRadius * 0.32f
         val ly = mascotLookY * eyeRadius * 0.28f
-        if (isHappy) {
-            // Joyful smiling curved eyes ^ ^
+        if (isStarryEyes) {
+            for (dir in intArrayOf(-1, 1)) {
+                val ex = dir * eyeSpacing + lx * 0.5f
+                val ey = eyeY + ly * 0.5f
+                mascotPaint.color = eyeColor
+                canvas.drawCircle(ex, ey, eyeRadius * 1.12f, mascotPaint)
+                drawFourPointStar(canvas, ex, ey, eyeRadius * 0.78f, timeSec * 70f, 255, Color.parseColor("#FDE047"))
+            }
+        } else if (isHappy) {
             mascotStroke.color = eyeColor
             mascotStroke.strokeWidth = eyeRadius * 0.52f
             for (dir in intArrayOf(-1, 1)) {
@@ -925,7 +1593,6 @@ class BreezeSceneRenderer(initialSettings: BreezeSettings) {
                 val ey = eyeY + ly
                 mascotPaint.color = eyeColor
                 canvas.drawCircle(ex, ey, eyeRadius, mascotPaint)
-                // Glossy anime catchlights
                 mascotPaint.color = Color.WHITE
                 canvas.drawCircle(ex - eyeRadius * 0.30f, ey - eyeRadius * 0.32f, eyeRadius * 0.36f, mascotPaint)
                 canvas.drawCircle(ex + eyeRadius * 0.28f, ey + eyeRadius * 0.28f, eyeRadius * 0.16f, mascotPaint)
@@ -933,14 +1600,13 @@ class BreezeSceneRenderer(initialSettings: BreezeSettings) {
         }
     }
 
-    private fun drawCuteCat(canvas: Canvas, u: Float, isBlinking: Boolean, isHappy: Boolean) {
+    private fun drawCuteCat(canvas: Canvas, u: Float, isBlinking: Boolean, isHappy: Boolean, isStarry: Boolean) {
         val cream = Color.parseColor("#FFF9F2")
         val earCream = Color.parseColor("#FDE8D7")
         val pinkInner = Color.parseColor("#F9A8D4")
         val outline = Color.parseColor("#5C3D3E")
-        val blush = Color.argb(if (isHappy) 185 else 135, 251, 113, 133)
+        val blush = Color.argb(if (isHappy) 190 else 135, 251, 113, 133)
 
-        // Wiggling tail behind body
         val tailWag = sin(timeSec * (if (isHappy) 9f else 3.2f)) * u * 0.24f
         mascotStroke.color = Color.parseColor("#F6D5B8")
         mascotStroke.strokeWidth = u * 0.22f
@@ -949,7 +1615,6 @@ class BreezeSceneRenderer(initialSettings: BreezeSettings) {
         mascotPath.cubicTo(u * 1.12f, u * 0.52f, u * 1.15f + tailWag, -u * 0.05f, u * 0.86f + tailWag, -u * 0.18f)
         canvas.drawPath(mascotPath, mascotStroke)
 
-        // Plump little body + paws
         mascotPaint.color = cream
         mascotRect.set(-u * 0.62f, u * 0.22f, u * 0.62f, u * 0.92f)
         canvas.drawOval(mascotRect, mascotPaint)
@@ -957,7 +1622,6 @@ class BreezeSceneRenderer(initialSettings: BreezeSettings) {
         mascotStroke.strokeWidth = u * 0.045f
         canvas.drawOval(mascotRect, mascotStroke)
 
-        // Pointed cat ears with subtle twitch
         val earTwitch = sin(timeSec * 3.8f) * 3.5f
         for (dir in intArrayOf(-1, 1)) {
             canvas.save()
@@ -981,28 +1645,23 @@ class BreezeSceneRenderer(initialSettings: BreezeSettings) {
             canvas.restore()
         }
 
-        // Round plush head
         mascotPaint.color = cream
         mascotRect.set(-u * 0.86f, -u * 0.66f, u * 0.86f, u * 0.62f)
         canvas.drawOval(mascotRect, mascotPaint)
         canvas.drawOval(mascotRect, mascotStroke)
 
-        // Forehead gentle tabby stripes
         mascotStroke.color = Color.parseColor("#E6B89C")
         mascotStroke.strokeWidth = u * 0.055f
         canvas.drawLine(0f, -u * 0.62f, 0f, -u * 0.40f, mascotStroke)
         canvas.drawLine(-u * 0.16f, -u * 0.58f, -u * 0.12f, -u * 0.42f, mascotStroke)
         canvas.drawLine(u * 0.16f, -u * 0.58f, u * 0.12f, -u * 0.42f, mascotStroke)
 
-        // Rosy cheeks
         mascotPaint.color = blush
         canvas.drawOval(RectF(-u * 0.68f, u * 0.04f, -u * 0.36f, u * 0.22f), mascotPaint)
         canvas.drawOval(RectF(u * 0.36f, u * 0.04f, u * 0.68f, u * 0.22f), mascotPaint)
 
-        // Eyes
-        drawMascotEyes(canvas, u * 0.34f, -u * 0.06f, u * 0.125f, isBlinking, isHappy, outline)
+        drawMascotEyes(canvas, u * 0.34f, -u * 0.06f, u * 0.125f, isBlinking, isHappy, isStarry, outline)
 
-        // Pink triangle nose + cute ω mouth
         mascotPaint.color = Color.parseColor("#FB7185")
         mascotPath.reset()
         mascotPath.moveTo(-u * 0.07f, u * 0.05f)
@@ -1018,14 +1677,12 @@ class BreezeSceneRenderer(initialSettings: BreezeSettings) {
         mascotRect.set(0f, u * 0.08f, u * 0.18f, u * 0.25f)
         canvas.drawArc(mascotRect, 15f, 150f, false, mascotStroke)
 
-        // Whiskers
         mascotStroke.strokeWidth = u * 0.032f
         for (dir in intArrayOf(-1, 1)) {
             canvas.drawLine(dir * u * 0.62f, u * 0.02f, dir * u * 0.98f, -u * 0.04f, mascotStroke)
             canvas.drawLine(dir * u * 0.64f, u * 0.14f, dir * u * 0.98f, u * 0.18f, mascotStroke)
         }
 
-        // Cute front paws peeking up
         mascotPaint.color = cream
         mascotStroke.strokeWidth = u * 0.045f
         for (dir in intArrayOf(-1, 1)) {
@@ -1035,13 +1692,12 @@ class BreezeSceneRenderer(initialSettings: BreezeSettings) {
         }
     }
 
-    private fun drawCuteShiba(canvas: Canvas, u: Float, isBlinking: Boolean, isHappy: Boolean) {
+    private fun drawCuteShiba(canvas: Canvas, u: Float, isBlinking: Boolean, isHappy: Boolean, isStarry: Boolean) {
         val fur = Color.parseColor("#F59E3D")
         val cream = Color.parseColor("#FFF8EB")
         val outline = Color.parseColor("#4A2A10")
-        val blush = Color.argb(if (isHappy) 185 else 130, 251, 113, 133)
+        val blush = Color.argb(if (isHappy) 190 else 130, 251, 113, 133)
 
-        // Curled Shiba tail wagging happily
         val wag = sin(timeSec * (if (isHappy) 11f else 4.2f)) * 12f
         canvas.save()
         canvas.translate(u * 0.66f, u * 0.42f)
@@ -1052,7 +1708,6 @@ class BreezeSceneRenderer(initialSettings: BreezeSettings) {
         canvas.drawCircle(u * 0.06f, -u * 0.05f, u * 0.14f, mascotPaint)
         canvas.restore()
 
-        // Plump body
         mascotPaint.color = fur
         mascotRect.set(-u * 0.60f, u * 0.24f, u * 0.60f, u * 0.92f)
         canvas.drawOval(mascotRect, mascotPaint)
@@ -1060,7 +1715,6 @@ class BreezeSceneRenderer(initialSettings: BreezeSettings) {
         mascotRect.set(-u * 0.36f, u * 0.34f, u * 0.36f, u * 0.88f)
         canvas.drawOval(mascotRect, mascotPaint)
 
-        // Cute red collar with golden bell
         mascotStroke.color = Color.parseColor("#EF4444")
         mascotStroke.strokeWidth = u * 0.10f
         mascotRect.set(-u * 0.46f, u * 0.28f, u * 0.46f, u * 0.62f)
@@ -1068,7 +1722,6 @@ class BreezeSceneRenderer(initialSettings: BreezeSettings) {
         mascotPaint.color = Color.parseColor("#FACC15")
         canvas.drawCircle(0f, u * 0.62f, u * 0.10f, mascotPaint)
 
-        // Perked triangular Shiba ears
         mascotStroke.color = outline
         mascotStroke.strokeWidth = u * 0.045f
         for (dir in intArrayOf(-1, 1)) {
@@ -1090,13 +1743,11 @@ class BreezeSceneRenderer(initialSettings: BreezeSettings) {
             canvas.drawPath(mascotPath, mascotPaint)
         }
 
-        // Chubby Shiba head
         mascotPaint.color = fur
         mascotRect.set(-u * 0.88f, -u * 0.66f, u * 0.88f, u * 0.60f)
         canvas.drawOval(mascotRect, mascotPaint)
         canvas.drawOval(mascotRect, mascotStroke)
 
-        // Signature cream Shiba cheek & muzzle heart-mask
         mascotPaint.color = cream
         mascotRect.set(-u * 0.76f, -u * 0.06f, u * 0.08f, u * 0.56f)
         canvas.drawOval(mascotRect, mascotPaint)
@@ -1105,18 +1756,15 @@ class BreezeSceneRenderer(initialSettings: BreezeSettings) {
         mascotRect.set(-u * 0.38f, -u * 0.20f, u * 0.38f, u * 0.52f)
         canvas.drawOval(mascotRect, mascotPaint)
 
-        // Iconic oval Shiba eyebrow dots!
         mascotPaint.color = cream
         canvas.drawOval(RectF(-u * 0.42f, -u * 0.36f, -u * 0.20f, -u * 0.23f), mascotPaint)
         canvas.drawOval(RectF(u * 0.20f, -u * 0.36f, u * 0.42f, -u * 0.23f), mascotPaint)
 
-        // Blush + Eyes
         mascotPaint.color = blush
         canvas.drawOval(RectF(-u * 0.68f, u * 0.08f, -u * 0.38f, u * 0.25f), mascotPaint)
         canvas.drawOval(RectF(u * 0.38f, u * 0.08f, u * 0.68f, u * 0.25f), mascotPaint)
-        drawMascotEyes(canvas, u * 0.34f, -u * 0.06f, u * 0.115f, isBlinking, isHappy, outline)
+        drawMascotEyes(canvas, u * 0.34f, -u * 0.06f, u * 0.115f, isBlinking, isHappy, isStarry, outline)
 
-        // Shiny dark nose + happy smiling snout (+ tiny pink tongue when happy!)
         mascotPaint.color = outline
         mascotRect.set(-u * 0.11f, u * 0.02f, u * 0.11f, u * 0.16f)
         canvas.drawOval(mascotRect, mascotPaint)
@@ -1134,7 +1782,7 @@ class BreezeSceneRenderer(initialSettings: BreezeSettings) {
         canvas.drawArc(mascotRect, 15f, 155f, false, mascotStroke)
     }
 
-    private fun drawCuteBunny(canvas: Canvas, u: Float, isBlinking: Boolean, isHappy: Boolean) {
+    private fun drawCuteBunny(canvas: Canvas, u: Float, isBlinking: Boolean, isHappy: Boolean, isStarry: Boolean) {
         val fur = Color.parseColor("#FFFDFD")
         val pinkInner = Color.parseColor("#F9A8D4")
         val outline = Color.parseColor("#5B2B49")
@@ -1143,7 +1791,6 @@ class BreezeSceneRenderer(initialSettings: BreezeSettings) {
         mascotStroke.color = outline
         mascotStroke.strokeWidth = u * 0.045f
 
-        // Two tall bouncy bunny ears (right ear playfully tilts when happy!)
         val earBounce = sin(timeSec * (if (isHappy) 8f else 2.5f)) * 5f
         for (dir in intArrayOf(-1, 1)) {
             canvas.save()
@@ -1161,25 +1808,21 @@ class BreezeSceneRenderer(initialSettings: BreezeSettings) {
             canvas.restore()
         }
 
-        // Fluffy body
         mascotPaint.color = fur
         mascotRect.set(-u * 0.56f, u * 0.24f, u * 0.56f, u * 0.90f)
         canvas.drawOval(mascotRect, mascotPaint)
         canvas.drawOval(mascotRect, mascotStroke)
 
-        // Soft round bunny head
         mascotPaint.color = fur
         mascotRect.set(-u * 0.82f, -u * 0.60f, u * 0.82f, u * 0.62f)
         canvas.drawOval(mascotRect, mascotPaint)
         canvas.drawOval(mascotRect, mascotStroke)
 
-        // Rosy blush + Eyes
         mascotPaint.color = blush
         canvas.drawOval(RectF(-u * 0.64f, u * 0.08f, -u * 0.34f, u * 0.25f), mascotPaint)
         canvas.drawOval(RectF(u * 0.34f, u * 0.08f, u * 0.64f, u * 0.25f), mascotPaint)
-        drawMascotEyes(canvas, u * 0.32f, -u * 0.04f, u * 0.12f, isBlinking, isHappy, outline)
+        drawMascotEyes(canvas, u * 0.32f, -u * 0.04f, u * 0.12f, isBlinking, isHappy, isStarry, outline)
 
-        // Tiny pink bunny nose & Y smile
         mascotPaint.color = Color.parseColor("#EC4899")
         canvas.drawOval(RectF(-u * 0.07f, u * 0.06f, u * 0.07f, u * 0.15f), mascotPaint)
         mascotStroke.color = outline
@@ -1188,7 +1831,6 @@ class BreezeSceneRenderer(initialSettings: BreezeSettings) {
         canvas.drawLine(0f, u * 0.22f, -u * 0.11f, u * 0.28f, mascotStroke)
         canvas.drawLine(0f, u * 0.22f, u * 0.11f, u * 0.28f, mascotStroke)
 
-        // Tiny paws holding a pink strawberry heart!
         drawHeartShape(canvas, 0f, u * 0.62f, u * 0.17f, 0f, 235, Color.parseColor("#F472B6"))
         mascotPaint.color = fur
         for (dir in intArrayOf(-1, 1)) {
@@ -1198,12 +1840,11 @@ class BreezeSceneRenderer(initialSettings: BreezeSettings) {
         }
     }
 
-    private fun drawCutePanda(canvas: Canvas, u: Float, isBlinking: Boolean, isHappy: Boolean) {
+    private fun drawCutePanda(canvas: Canvas, u: Float, isBlinking: Boolean, isHappy: Boolean, isStarry: Boolean) {
         val white = Color.parseColor("#FFFFFF")
         val dark = Color.parseColor("#24292F")
         val blush = Color.argb(if (isHappy) 185 else 130, 251, 113, 133)
 
-        // Plump dark shoulders + snow-white tummy
         mascotPaint.color = dark
         mascotRect.set(-u * 0.64f, u * 0.22f, u * 0.64f, u * 0.92f)
         canvas.drawOval(mascotRect, mascotPaint)
@@ -1211,12 +1852,10 @@ class BreezeSceneRenderer(initialSettings: BreezeSettings) {
         mascotRect.set(-u * 0.42f, u * 0.42f, u * 0.42f, u * 0.88f)
         canvas.drawOval(mascotRect, mascotPaint)
 
-        // Round black panda ears
         mascotPaint.color = dark
         canvas.drawCircle(-u * 0.60f, -u * 0.56f, u * 0.28f, mascotPaint)
         canvas.drawCircle(u * 0.60f, -u * 0.56f, u * 0.28f, mascotPaint)
 
-        // Chubby snow-white panda head
         mascotPaint.color = white
         mascotRect.set(-u * 0.86f, -u * 0.62f, u * 0.86f, u * 0.62f)
         canvas.drawOval(mascotRect, mascotPaint)
@@ -1224,7 +1863,6 @@ class BreezeSceneRenderer(initialSettings: BreezeSettings) {
         mascotStroke.strokeWidth = u * 0.045f
         canvas.drawOval(mascotRect, mascotStroke)
 
-        // Iconic tilted dark eye patches
         for (dir in intArrayOf(-1, 1)) {
             canvas.save()
             canvas.translate(dir * u * 0.35f, -u * 0.02f)
@@ -1235,10 +1873,12 @@ class BreezeSceneRenderer(initialSettings: BreezeSettings) {
             canvas.restore()
         }
 
-        // Sparkling bright eyes inside dark patches!
-        val eyeColor = if (isHappy || isBlinking) Color.WHITE else Color.parseColor("#111827")
-        if (isHappy || isBlinking) {
-            drawMascotEyes(canvas, u * 0.35f, -u * 0.02f, u * 0.105f, isBlinking, isHappy, Color.WHITE)
+        if (isStarry) {
+            for (dir in intArrayOf(-1, 1)) {
+                drawFourPointStar(canvas, dir * u * 0.35f, -u * 0.02f, u * 0.11f, timeSec * 70f, 255, Color.parseColor("#FDE047"))
+            }
+        } else if (isHappy || isBlinking) {
+            drawMascotEyes(canvas, u * 0.35f, -u * 0.02f, u * 0.105f, isBlinking, isHappy, false, Color.WHITE)
         } else {
             val lx = mascotLookX * u * 0.035f
             val ly = mascotLookY * u * 0.03f
@@ -1247,14 +1887,13 @@ class BreezeSceneRenderer(initialSettings: BreezeSettings) {
                 val ey = -u * 0.02f + ly
                 mascotPaint.color = Color.WHITE
                 canvas.drawCircle(ex, ey, u * 0.095f, mascotPaint)
-                mascotPaint.color = eyeColor
+                mascotPaint.color = Color.parseColor("#111827")
                 canvas.drawCircle(ex + lx * 0.4f, ey + ly * 0.4f, u * 0.055f, mascotPaint)
                 mascotPaint.color = Color.WHITE
                 canvas.drawCircle(ex - u * 0.03f, ey - u * 0.03f, u * 0.03f, mascotPaint)
             }
         }
 
-        // Rosy cheeks + tiny nose & smile
         mascotPaint.color = blush
         canvas.drawOval(RectF(-u * 0.68f, u * 0.12f, -u * 0.40f, u * 0.28f), mascotPaint)
         canvas.drawOval(RectF(u * 0.40f, u * 0.12f, u * 0.68f, u * 0.28f), mascotPaint)
@@ -1268,7 +1907,6 @@ class BreezeSceneRenderer(initialSettings: BreezeSettings) {
         mascotRect.set(0f, u * 0.15f, u * 0.16f, u * 0.30f)
         canvas.drawArc(mascotRect, 15f, 150f, false, mascotStroke)
 
-        // Cute green bamboo leaf tucked by ear!
         mascotPaint.color = Color.parseColor("#22C55E")
         canvas.save()
         canvas.translate(-u * 0.38f, -u * 0.64f)
@@ -1278,14 +1916,99 @@ class BreezeSceneRenderer(initialSettings: BreezeSettings) {
         canvas.restore()
     }
 
+    private fun drawCuteFox(canvas: Canvas, u: Float, isBlinking: Boolean, isHappy: Boolean, isStarry: Boolean) {
+        val orange = Color.parseColor("#F97316")
+        val cream = Color.parseColor("#FFF7ED")
+        val darkEar = Color.parseColor("#431407")
+        val blush = Color.argb(if (isHappy) 190 else 135, 251, 113, 133)
+
+        // Big fluffy maple-fox tail with snow-cream tip swishing happily!
+        val tailSwing = sin(timeSec * (if (isHappy) 10f else 3.4f)) * 14f
+        canvas.save()
+        canvas.translate(u * 0.56f, u * 0.52f)
+        canvas.rotate(24f + tailSwing)
+        mascotPaint.color = orange
+        mascotRect.set(-u * 0.15f, -u * 0.68f, u * 0.58f, u * 0.22f)
+        canvas.drawOval(mascotRect, mascotPaint)
+        mascotPaint.color = cream
+        canvas.drawCircle(u * 0.26f, -u * 0.52f, u * 0.21f, mascotPaint)
+        canvas.restore()
+
+        // Fox body + fluffy cream chest bib
+        mascotPaint.color = orange
+        mascotRect.set(-u * 0.58f, u * 0.24f, u * 0.58f, u * 0.90f)
+        canvas.drawOval(mascotRect, mascotPaint)
+        mascotPaint.color = cream
+        mascotPath.reset()
+        mascotPath.moveTo(-u * 0.30f, u * 0.32f)
+        mascotPath.lineTo(u * 0.30f, u * 0.32f)
+        mascotPath.lineTo(0f, u * 0.84f)
+        mascotPath.close()
+        canvas.drawPath(mascotPath, mascotPaint)
+
+        // Large expressive fox ears with chocolate tips
+        mascotStroke.color = darkEar
+        mascotStroke.strokeWidth = u * 0.045f
+        val earWiggle = sin(timeSec * 3.6f) * 4f
+        for (dir in intArrayOf(-1, 1)) {
+            canvas.save()
+            canvas.rotate(dir * (12f + if (dir == 1) earWiggle else 0f))
+            mascotPath.reset()
+            mascotPath.moveTo(dir * u * 0.16f, -u * 0.52f)
+            mascotPath.lineTo(dir * u * 0.78f, -u * 1.15f)
+            mascotPath.lineTo(dir * u * 0.82f, -u * 0.16f)
+            mascotPath.close()
+            mascotPaint.color = orange
+            canvas.drawPath(mascotPath, mascotPaint)
+            canvas.drawPath(mascotPath, mascotStroke)
+
+            mascotPath.reset()
+            mascotPath.moveTo(dir * u * 0.32f, -u * 0.46f)
+            mascotPath.lineTo(dir * u * 0.68f, -u * 0.92f)
+            mascotPath.lineTo(dir * u * 0.68f, -u * 0.26f)
+            mascotPath.close()
+            mascotPaint.color = cream
+            canvas.drawPath(mascotPath, mascotPaint)
+            canvas.restore()
+        }
+
+        // Fox head with cute cheek fluff
+        mascotPaint.color = orange
+        mascotRect.set(-u * 0.90f, -u * 0.62f, u * 0.90f, u * 0.60f)
+        canvas.drawOval(mascotRect, mascotPaint)
+        canvas.drawOval(mascotRect, mascotStroke)
+
+        // Twin cream cheek fur swoops meeting at muzzle
+        mascotPaint.color = cream
+        mascotRect.set(-u * 0.84f, -u * 0.02f, u * 0.06f, u * 0.58f)
+        canvas.drawOval(mascotRect, mascotPaint)
+        mascotRect.set(-u * 0.06f, -u * 0.02f, u * 0.84f, u * 0.58f)
+        canvas.drawOval(mascotRect, mascotPaint)
+
+        // Blush + Eyes
+        mascotPaint.color = blush
+        canvas.drawOval(RectF(-u * 0.70f, u * 0.08f, -u * 0.40f, u * 0.24f), mascotPaint)
+        canvas.drawOval(RectF(u * 0.40f, u * 0.08f, u * 0.70f, u * 0.24f), mascotPaint)
+        drawMascotEyes(canvas, u * 0.35f, -u * 0.06f, u * 0.12f, isBlinking, isHappy, isStarry, darkEar)
+
+        // Cute button nose + foxy smile
+        mascotPaint.color = darkEar
+        canvas.drawOval(RectF(-u * 0.09f, u * 0.04f, u * 0.09f, u * 0.16f), mascotPaint)
+        mascotStroke.color = darkEar
+        mascotStroke.strokeWidth = u * 0.042f
+        mascotRect.set(-u * 0.18f, u * 0.10f, 0f, u * 0.27f)
+        canvas.drawArc(mascotRect, 15f, 150f, false, mascotStroke)
+        mascotRect.set(0f, u * 0.10f, u * 0.18f, u * 0.27f)
+        canvas.drawArc(mascotRect, 15f, 150f, false, mascotStroke)
+    }
+
     private fun drawCuteWhale(canvas: Canvas, u: Float, isBlinking: Boolean, isHappy: Boolean) {
         val bodyCol = Color.parseColor("#38BDF8")
         val bellyCol = Color.parseColor("#E0F2FE")
         val finCol = Color.parseColor("#0284C7")
         val eyeCol = Color.parseColor("#0F172A")
 
-        // Playful water-spout + floating droplets above blowhole!
-        val spoutScale = if (isHappy) 1.35f else 0.95f
+        val spoutScale = if (isHappy) 1.38f else 0.95f
         val spoutPhase = (timeSec * 1.4f) % 1f
         mascotStroke.color = Color.argb(195, 186, 230, 253)
         mascotStroke.strokeWidth = u * 0.055f
@@ -1302,7 +2025,6 @@ class BreezeSceneRenderer(initialSettings: BreezeSettings) {
         canvas.drawCircle(-u * 0.48f, -u * (0.88f * spoutScale) - spoutPhase * u * 0.22f, u * 0.06f, mascotPaint)
         canvas.drawCircle(u * 0.24f, -u * (0.88f * spoutScale) - spoutPhase * u * 0.22f, u * 0.06f, mascotPaint)
 
-        // Swishing whale tail fluke on the right
         val tailFlap = sin(timeSec * (if (isHappy) 9f else 3.2f)) * 12f
         canvas.save()
         canvas.translate(u * 0.88f, u * 0.02f)
@@ -1318,17 +2040,14 @@ class BreezeSceneRenderer(initialSettings: BreezeSettings) {
         canvas.drawPath(mascotPath, mascotPaint)
         canvas.restore()
 
-        // Plump adorable baby whale body
         mascotPaint.color = bodyCol
         mascotRect.set(-u * 1.05f, -u * 0.58f, u * 0.92f, u * 0.56f)
         canvas.drawOval(mascotRect, mascotPaint)
 
-        // Pearl-white belly curve
         mascotPaint.color = bellyCol
         mascotRect.set(-u * 0.96f, u * 0.06f, u * 0.42f, u * 0.54f)
         canvas.drawArc(mascotRect, 0f, 180f, true, mascotPaint)
 
-        // Gently flapping side fin
         canvas.save()
         canvas.translate(u * 0.06f, u * 0.22f)
         canvas.rotate(18f + sin(timeSec * 3.6f) * 10f)
@@ -1337,7 +2056,6 @@ class BreezeSceneRenderer(initialSettings: BreezeSettings) {
         canvas.drawOval(mascotRect, mascotPaint)
         canvas.restore()
 
-        // Glossy eye + rosy cheek + sweet smile
         val ex = -u * 0.54f + mascotLookX * u * 0.04f
         val ey = -u * 0.04f + mascotLookY * u * 0.03f
         if (isHappy) {

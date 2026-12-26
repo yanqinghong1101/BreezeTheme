@@ -57,7 +57,7 @@ class BreezeClockWidgetProvider : AppWidgetProvider() {
                 "setBackgroundResource",
                 if (preset.isDark) R.drawable.widget_bg_dark else R.drawable.widget_bg_light
             )
-            views.setTextViewText(R.id.widget_greeting, currentGreeting())
+            views.setTextViewText(R.id.widget_greeting, currentGreeting(preset.isCute, preset.isFantasy, preset.isTech))
             views.setTextColor(R.id.widget_greeting, preset.accentColor)
             views.setTextViewText(R.id.widget_theme_badge, "${preset.emoji} ${preset.title} ↻")
             views.setTextColor(R.id.widget_theme_badge, preset.accentColor)
@@ -83,8 +83,32 @@ class BreezeClockWidgetProvider : AppWidgetProvider() {
             mgr.updateAppWidget(widgetId, buildRemoteViews(context))
         }
 
-        private fun currentGreeting(): String {
+        private fun currentGreeting(isCute: Boolean, isFantasy: Boolean, isTech: Boolean): String {
             val h = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+            if (isCute) {
+                return when (h) {
+                    in 5..10 -> "早安 · 小萌宠陪你元气出发"
+                    in 11..13 -> "午休时间 · 摸摸头充充电"
+                    in 14..18 -> "午后暖阳 · 保持软萌好心情"
+                    else -> "夜深啦 · 小动物陪你安心入眠"
+                }
+            }
+            if (isFantasy) {
+                return when (h) {
+                    in 5..10 -> "晨曦微光 · 万物皆有浪漫"
+                    in 11..17 -> "浮光掠影 · 邂逅白日梦境"
+                    in 18..21 -> "暮色流萤 · 许下今日星愿"
+                    else -> "星河入梦 · 极光伴你晚安"
+                }
+            }
+            if (isTech) {
+                return when (h) {
+                    in 5..11 -> "SYSTEM ONLINE · 高能开启今日"
+                    in 12..17 -> "NEURAL SYNC · 保持专注状态"
+                    in 18..22 -> "CYBER NIGHT · 霓虹夜幕已就绪"
+                    else -> "LOW POWER · 进入静谧休眠"
+                }
+            }
             return when (h) {
                 in 5..8 -> "早安晨露 · 开启清爽一天"
                 in 9..11 -> "上午好 · 微风轻拂"
